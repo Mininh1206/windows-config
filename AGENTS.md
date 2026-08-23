@@ -19,6 +19,9 @@ Este documento constituye la **guía maestra de instrucciones, arquitectura, met
 - **Flujo de Trabajo:** Se debe realizar primero commit/push a `main` para que el usuario pueda probar los cambios en su entorno/VM.
 - **Presentación Previa Obligatoria:** Cuando el usuario pida publicar o diga *"súbelo"*, SIEMPRE se debe presentar previamente un resumen detallado de cambios, mejoras y estado de las pruebas, y esperar su confirmación expresa antes de enviar el Release o el PR oficial a Winget.
 
+### 4. Protocolo de Uso Sistemático de Skills
+- **Regla Obligatoria:** Siempre que exista una skill disponible aplicable para el contexto o tarea en curso (ej: `add-app`, `windows-config-skill`, `tdd`, `git-commits`, `publish-release`, `planning-with-files`, `python-testing-patterns`, etc.), el agente **DEBE utilizarla prioritariamente y seguir estrictamente sus pautas y flujos de trabajo especializados**.
+
 ---
 
 ## 🎯 1. Visión y Objetivos del Proyecto
@@ -234,5 +237,8 @@ python -m unittest discover -s tests
 ### 9.8 Política de Commits Atómicos y Claros (Conventional Commits)
 - **Commits Pequeños y Legibles:** Realizar siempre commits pequeños, atómicos, auto-contenidos y fáciles de leer/revisar, organizados y agrupados lógicamente por capas funcionales (`core`, `apps`, `tests`, `docs`, `catalog`).
 - **Formato Estándar:** Aplicar rigurosamente la convención de Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`, `chore:`) conforme a la skill `git-commits`.
+
+### 9.9 Uso Sistemático de Skills en el Flujo de Trabajo
+- **Uso Obligatorio de Skills:** Siempre que sea posible y exista una skill aplicable para el contexto o tarea actual (`add-app`, `windows-config-skill`, `tdd`, `git-commits`, `publish-release`, `planning-with-files`, `python-testing-patterns`), el agente DEBE utilizarla activamente como marco de referencia y ejecución para garantizar la máxima calidad, consistencia y seguridad en el repositorio.
 
 
