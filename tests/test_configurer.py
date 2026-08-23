@@ -21,22 +21,27 @@ from src.core.configurer import (
 class TestConfigurer(unittest.TestCase):
     def test_resolve_path_vars(self):
         """Verifica la correcta resolución y normalización de variables de entorno y pseudo-variables."""
-        user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
-        res = resolve_path_vars("$HOME/AppData/Roaming/Test")
-        self.assertTrue(res.startswith(user_profile))
-        self.assertNotIn("$HOME", res)
+        orig_env = dict(os.environ)
+        try:
+            user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
+            res = resolve_path_vars("$HOME/AppData/Roaming/Test")
+            self.assertTrue(res.startswith(user_profile))
+            self.assertNotIn("$HOME", res)
 
-        res_appdata = resolve_path_vars("$env:APPDATA/TestConfig")
-        self.assertNotIn("$env:APPDATA", res_appdata)
+            res_appdata = resolve_path_vars("$env:APPDATA/TestConfig")
+            self.assertNotIn("$env:APPDATA", res_appdata)
 
-        # Multi-drive locations
-        os.environ["DRIVE_APPS"] = "A:"
-        os.environ["DRIVE_GAMES"] = "J:"
-        os.environ["DRIVE_DATA"] = "D:"
-        
-        self.assertTrue(resolve_path_vars("$DRIVE_APPS/Aplicaciones").startswith("A:"))
-        self.assertTrue(resolve_path_vars("$DRIVE_GAMES/SteamLibrary").startswith("J:"))
-        self.assertTrue(resolve_path_vars("$DRIVE_DATA/Daniel").startswith("D:"))
+            # Multi-drive locations
+            os.environ["DRIVE_APPS"] = "A:"
+            os.environ["DRIVE_GAMES"] = "J:"
+            os.environ["DRIVE_DATA"] = "D:"
+            
+            self.assertTrue(resolve_path_vars("$DRIVE_APPS/Aplicaciones").startswith("A:"))
+            self.assertTrue(resolve_path_vars("$DRIVE_GAMES/SteamLibrary").startswith("J:"))
+            self.assertTrue(resolve_path_vars("$DRIVE_DATA/Daniel").startswith("D:"))
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
 
     def test_apply_direct_configuration_files_and_backup(self):
         """Verifica el copiado de dotfiles con generación de copia de respaldo .bak en sandbox."""
@@ -151,49 +156,54 @@ class TestConfigurer(unittest.TestCase):
 
     def test_apply_direct_configuration_dual_powershell_deployment(self):
         """Verifica el despliegue dual del perfil de PowerShell en $HOME y destino redirigido."""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            app_dir = os.path.join(temp_dir, "ps_app")
-            files_dir = os.path.join(app_dir, "files")
-            os.makedirs(files_dir, exist_ok=True)
+        orig_userprofile = os.environ.get("USERPROFILE")
+        try:
+            with tempfile.TemporaryDirectory() as temp_dir:
+                app_dir = os.path.join(temp_dir, "ps_app")
+                files_dir = os.path.join(app_dir, "files")
+                os.makedirs(files_dir, exist_ok=True)
 
-            profile_src = os.path.join(files_dir, "Microsoft.PowerShell_profile.ps1")
-            with open(profile_src, "w", encoding="utf-8") as f:
-                f.write("# Profile Content")
+                profile_src = os.path.join(files_dir, "Microsoft.PowerShell_profile.ps1")
+                with open(profile_src, "w", encoding="utf-8") as f:
+                    f.write("# Profile Content")
 
-            redirected_dir = os.path.join(temp_dir, "DataDrive", "Daniel", "Documents", "PowerShell")
-            os.makedirs(redirected_dir, exist_ok=True)
-            redirected_dest = os.path.join(redirected_dir, "Microsoft.PowerShell_profile.ps1")
+                redirected_dir = os.path.join(temp_dir, "DataDrive", "Daniel", "Documents", "PowerShell")
+                os.makedirs(redirected_dir, exist_ok=True)
+                redirected_dest = os.path.join(redirected_dir, "Microsoft.PowerShell_profile.ps1")
 
-            manifest = {
-                "id": "powershell",
-                "name": "PowerShell",
-                "config": {
-                    "has_direct_config": True,
-                    "files": [
-                        {
-                            "source": "Microsoft.PowerShell_profile.ps1",
-                            "destination": redirected_dest,
-                            "create_backup": False
-                        }
-                    ],
-                    "commands": [],
-                    "environment_vars": {}
+                manifest = {
+                    "id": "powershell",
+                    "name": "PowerShell",
+                    "config": {
+                        "has_direct_config": True,
+                        "files": [
+                            {
+                                "source": "Microsoft.PowerShell_profile.ps1",
+                                "destination": redirected_dest,
+                                "create_backup": False
+                            }
+                        ],
+                        "commands": [],
+                        "environment_vars": {}
+                    }
                 }
-            }
-            with open(os.path.join(app_dir, "manifest.json"), "w", encoding="utf-8") as f:
-                json.dump(manifest, f, indent=2)
+                with open(os.path.join(app_dir, "manifest.json"), "w", encoding="utf-8") as f:
+                    json.dump(manifest, f, indent=2)
 
-            fake_home = os.path.join(temp_dir, "UserHome")
-            os.environ["USERPROFILE"] = fake_home
+                fake_home = os.path.join(temp_dir, "UserHome")
+                os.environ["USERPROFILE"] = fake_home
 
-            success = apply_direct_configuration(app_dir, target_paths={}, dry_run=False)
-            self.assertTrue(success)
+                success = apply_direct_configuration(app_dir, target_paths={}, dry_run=False)
+                self.assertTrue(success)
 
-            # Verificar que existe en destino redirigido
-            self.assertTrue(os.path.exists(redirected_dest))
-            # Verificar que también se copió en el perfil local $HOME\Documents\PowerShell
-            local_dest = os.path.join(fake_home, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
-            self.assertTrue(os.path.exists(local_dest))
+                # Verificar que existe en destino redirigido
+                self.assertTrue(os.path.exists(redirected_dest))
+                # Verificar que también se copió en el perfil local $HOME\Documents\PowerShell
+                local_dest = os.path.join(fake_home, "Documents", "PowerShell", "Microsoft.PowerShell_profile.ps1")
+                self.assertTrue(os.path.exists(local_dest))
+        finally:
+            if orig_userprofile is not None:
+                os.environ["USERPROFILE"] = orig_userprofile
 
     @patch("src.core.configurer.launch_detached_process")
     @patch("src.core.configurer.is_process_running")

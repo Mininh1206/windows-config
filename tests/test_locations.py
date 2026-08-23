@@ -58,19 +58,24 @@ class TestLocations(unittest.TestCase):
         self.assertEqual(best_vms, "D:")
 
     def test_export_location_env_vars(self):
-        selected = {
-            "apps": "A:",
-            "games": "J:",
-            "data": "A:"
-        }
-        export_location_env_vars(selected, config_path=self.config_file)
-        
-        self.assertEqual(os.environ.get("DRIVE_APPS"), "A:")
-        self.assertEqual(os.environ.get("DRIVE_GAMES"), "J:")
-        self.assertEqual(os.environ.get("DRIVE_DATA"), "A:")
-        self.assertEqual(os.environ.get("TARGET_DRIVE"), "A:")
-        self.assertEqual(os.environ.get("TARGET_DRIVE_APPS"), "A:")
-        self.assertEqual(os.environ.get("DOCUMENTS"), "A:\\Daniel\\Documents")
+        orig_env = dict(os.environ)
+        try:
+            selected = {
+                "apps": "A:",
+                "games": "J:",
+                "data": "A:"
+            }
+            export_location_env_vars(selected, config_path=self.config_file)
+            
+            self.assertEqual(os.environ.get("DRIVE_APPS"), "A:")
+            self.assertEqual(os.environ.get("DRIVE_GAMES"), "J:")
+            self.assertEqual(os.environ.get("DRIVE_DATA"), "A:")
+            self.assertEqual(os.environ.get("TARGET_DRIVE"), "A:")
+            self.assertEqual(os.environ.get("TARGET_DRIVE_APPS"), "A:")
+            self.assertEqual(os.environ.get("DOCUMENTS"), "A:\\Daniel\\Documents")
+        finally:
+            os.environ.clear()
+            os.environ.update(orig_env)
 
 if __name__ == "__main__":
     unittest.main()
