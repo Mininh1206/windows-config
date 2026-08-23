@@ -32,8 +32,12 @@ if (Get-Command flutter -ErrorAction SilentlyContinue) {
     & flutter precache --windows --web --universal 2>$null | Out-Null
 
     # Ejecutar flutter doctor
-    Write-Host "  -> Ejecutando diagnstico de Flutter Doctor..." -ForegroundColor Gray
-    & flutter doctor -v
+    Write-Host "  -> Ejecutando diagnóstico de Flutter Doctor..." -ForegroundColor Gray
+    try {
+        & flutter doctor -v
+    } catch {
+        Write-Warning "Aviso durante la ejecución de flutter doctor: $_"
+    }
 } else {
-    Write-Warning "El comando 'flutter' no se encuentra en el PATH actual. Asegrate de reiniciar la sesin."
+    Write-Warning "El comando 'flutter' no se encuentra en el PATH actual. Asegúrate de reiniciar la sesión."
 }

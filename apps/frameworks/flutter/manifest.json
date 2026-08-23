@@ -5,7 +5,9 @@
   "priority": 1,
   "depends_on": [
     "git",
-    "chocolatey"
+    "chocolatey",
+    "android_studio",
+    "visual_studio_community"
   ],
   "install": {
     "type": "choco",

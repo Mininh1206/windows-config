@@ -89,6 +89,36 @@ class TestDAGResolution(unittest.TestCase):
         self.assertLess(resolved_choco_ids.index("chocolatey"), resolved_choco_ids.index("powertoys_everything"))
         self.assertLess(resolved_choco_ids.index("powertoys"), resolved_choco_ids.index("powertoys_everything"))
 
+    def test_flutter_dependency_order(self):
+        flutter_catalog = [
+            {"folder_path": "apps/herramientas/git", "manifest": {"id": "git", "priority": 0}},
+            {"folder_path": "apps/herramientas/chocolatey", "manifest": {"id": "chocolatey", "priority": 0}},
+            {"folder_path": "apps/ides/android_studio", "manifest": {"id": "android_studio", "priority": 2}},
+            {"folder_path": "apps/ides/visual_studio_community", "manifest": {"id": "visual_studio_community", "priority": 2}},
+            {
+                "folder_path": "apps/frameworks/flutter",
+                "manifest": {
+                    "id": "flutter",
+                    "priority": 1,
+                    "depends_on": ["git", "chocolatey", "android_studio", "visual_studio_community"]
+                }
+            }
+        ]
+
+        selected = [item for item in flutter_catalog if item["manifest"]["id"] == "flutter"]
+        resolved = resolve_app_dependencies_and_order(selected, flutter_catalog)
+        resolved_ids = [item["manifest"]["id"] for item in resolved]
+
+        self.assertIn("git", resolved_ids)
+        self.assertIn("chocolatey", resolved_ids)
+        self.assertIn("android_studio", resolved_ids)
+        self.assertIn("visual_studio_community", resolved_ids)
+        self.assertIn("flutter", resolved_ids)
+
+        # Android Studio y Visual Studio deben preceder a Flutter en el DAG
+        self.assertLess(resolved_ids.index("android_studio"), resolved_ids.index("flutter"))
+        self.assertLess(resolved_ids.index("visual_studio_community"), resolved_ids.index("flutter"))
+
 if __name__ == "__main__":
     unittest.main()
 

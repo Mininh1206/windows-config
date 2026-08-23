@@ -4,38 +4,82 @@ Write-Host "══════════════════════�
 Write-Host "       EJECUTANDO OPTIMIZACIONES DE WINDOWS 11 Y TWEAKS DE SISTEMA     " -ForegroundColor Cyan
 Write-Host "════════════════════════════════════════════════════════════════════════" -ForegroundColor Cyan
 
-# 1. Redirección de Carpetas de Usuario al disco de Datos
+# 1. Redirección y Localización de Carpetas de Usuario al disco de Datos
 $dataDrive = if ($env:DRIVE_DATA -and (Test-Path "$($env:DRIVE_DATA)\")) { $env:DRIVE_DATA } elseif (Test-Path "A:\") { "A:" } else { $null }
 
 if ($dataDrive) {
     $targetBase = "$dataDrive\Daniel"
-    Write-Host "[CARPETAS] Configurando redirección de carpetas de usuario a $targetBase..." -ForegroundColor Yellow
+    Write-Host "[CARPETAS] Configurando carpetas de usuario en $targetBase (rutas estándar en disco, visualización en español)..." -ForegroundColor Yellow
     
-    $folderMap = @{
-        "Personal"                                  = "$targetBase\Documentos"
-        "{F42EE2D3-909F-4907-8871-4C22FC0BF756}" = "$targetBase\Documentos"
-        "{374DE290-123F-4565-9164-39C4925E467B}" = "$targetBase\Descargas"
-        "{7D83EE9B-2244-4E70-B1F5-546DEB7AE3E6}" = "$targetBase\Descargas"
-        "My Pictures"                               = "$targetBase\Imágenes"
-        "{0DDD015D-B06C-45D5-8C4C-F59713854639}" = "$targetBase\Imágenes"
-        "My Music"                                  = "$targetBase\Música"
-        "{A0C69A99-21C8-4671-8703-7934162FBE1D}" = "$targetBase\Música"
-        "My Video"                                  = "$targetBase\Vídeos"
-        "{35286A68-3379-488F-91F8-204D33F03016}" = "$targetBase\Vídeos"
-        "Desktop"                                   = "$targetBase\Escritorio"
-        "{754AC886-DF64-4C3D-86B5-92960F72B550}" = "$targetBase\Escritorio"
-    }
+    # Mapeo de carpetas estándar en disco (inglés) y sus IDs de recursos localizados de Windows (shell32.dll)
+    $folderDefs = @(
+        @{ Name = "Documents"; ResId = "-21770"; Keys = @("Personal", "{F42EE2D3-909F-4907-8871-4C22FC0BF756}"); OldNames = @("Documentos") },
+        @{ Name = "Downloads"; ResId = "-21798"; Keys = @("{374DE290-123F-4565-9164-39C4925E467B}", "{7D83EE9B-2244-4E70-B1F5-546DEB7AE3E6}"); OldNames = @("Descargas") },
+        @{ Name = "Pictures";  ResId = "-21779"; Keys = @("My Pictures", "{0DDD015D-B06C-45D5-8C4C-F59713854639}"); OldNames = @("Imágenes", "ImÃ¡genes", "Imagenes") },
+        @{ Name = "Music";     ResId = "-21790"; Keys = @("My Music", "{A0C69A99-21C8-4671-8703-7934162FBE1D}"); OldNames = @("Música", "MÃºsica", "Musica") },
+        @{ Name = "Videos";    ResId = "-21782"; Keys = @("My Video", "{35286A68-3379-488F-91F8-204D33F03016}"); OldNames = @("Vídeos", "VÃ­deos", "Videos") },
+        @{ Name = "Desktop";   ResId = "-21769"; Keys = @("Desktop", "{754AC886-DF64-4C3D-86B5-92960F72B550}"); OldNames = @("Escritorio") }
+    )
 
-    $shellFoldersPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    $userShellFolders = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders"
+    $shellFolders = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders"
 
-    foreach ($key in $folderMap.Keys) {
-        $destPath = $folderMap[$key]
+    foreach ($f in $folderDefs) {
+        $destPath = Join-Path $targetBase $f.Name
         if (-not (Test-Path $destPath)) {
             New-Item -ItemType Directory -Path $destPath -Force | Out-Null
         }
-        Set-ItemProperty -Path $shellFoldersPath -Name $key -Value $destPath -Type ExpandString -Force
+
+        # Migrar contenidos de posibles carpetas antiguas o corruptas
+        foreach ($oldName in $f.OldNames) {
+            $oldPath = Join-Path $targetBase $oldName
+            if ((Test-Path $oldPath) -and ($oldPath -ne $destPath)) {
+                try {
+                    Get-ChildItem -Path $oldPath -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                        $targetItem = Join-Path $destPath $_.Name
+                        if (-not (Test-Path $targetItem)) {
+                            Move-Item -Path $_.FullName -Destination $destPath -Force -ErrorAction SilentlyContinue
+                        }
+                    }
+                    # Si quedó vacía, eliminar la carpeta antigua
+                    if ((Get-ChildItem -Path $oldPath -Force -ErrorAction SilentlyContinue | Measure-Object).Count -eq 0) {
+                        Remove-Item -Path $oldPath -Force -Recurse -ErrorAction SilentlyContinue
+                    }
+                } catch {}
+            }
+        }
+
+        # Configurar desktop.ini para visualización en español en Windows Explorer
+        $iniPath = Join-Path $destPath "desktop.ini"
+        $iniContent = "[.ShellClassInfo]`r`nLocalizedResourceName=@%SystemRoot%\system32\shell32.dll,$($f.ResId)`r`n[ViewState]`r`nMode=`r`nVid=`r`nFolderType=Generic`r`n"
+        [System.IO.File]::WriteAllText($iniPath, $iniContent, [System.Text.Encoding]::Unicode)
+        
+        # Atributos: desktop.ini (Hidden + System), Directorio (ReadOnly para que Explorer lea desktop.ini)
+        & attrib.exe +h +s "$iniPath" 2>$null | Out-Null
+        & attrib.exe +r "$destPath" 2>$null | Out-Null
+
+        # Registrar en User Shell Folders y Shell Folders
+        foreach ($regKey in $f.Keys) {
+            Set-ItemProperty -Path $userShellFolders -Name $regKey -Value $destPath -Type ExpandString -Force -ErrorAction SilentlyContinue
+            if (Test-Path $shellFolders) {
+                Set-ItemProperty -Path $shellFolders -Name $regKey -Value $destPath -Type String -Force -ErrorAction SilentlyContinue
+            }
+        }
     }
-    Write-Host "  -> Carpetas de usuario redirigidas a $targetBase con éxito." -ForegroundColor Green
+
+    # Notificar al subsistema Shell de Windows de la actualización de rutas
+    try {
+        $code = @'
+        [System.Runtime.InteropServices.DllImport("shell32.dll")]
+        public static extern void SHChangeNotify(int wEventId, int uFlags, IntPtr dwItem1, IntPtr dwItem2);
+'@
+        $type = Add-Type -MemberDefinition $code -Name "ShellNotifyWin" -Namespace "Win32Native" -PassThru -ErrorAction SilentlyContinue
+        if ($type) {
+            [Win32Native.ShellNotifyWin]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
+        }
+    } catch {}
+
+    Write-Host "  -> Carpetas de usuario configuradas y localizadas con éxito." -ForegroundColor Green
 } else {
     Write-Host "[CARPETAS] No se detectó unidad dedicada de datos. Omitiendo redirección de carpetas de usuario." -ForegroundColor Gray
 }

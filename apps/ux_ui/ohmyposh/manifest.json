@@ -21,7 +21,7 @@
     "files": [
       {
         "source": "darkside.omp.json",
-        "destination": "$HOME/Documents/PowerShell/darkside.omp.json",
+        "destination": "$env:DOCUMENTS/PowerShell/darkside.omp.json",
         "create_backup": true
       }
     ],
