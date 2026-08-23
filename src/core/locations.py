@@ -224,3 +224,14 @@ def export_location_env_vars(selected_drives: Dict[str, str], config_path: str =
     if not apps_drive.endswith(":"):
         apps_drive += ":"
     os.environ["TARGET_DRIVE"] = apps_drive
+
+    # 3. Variable de entorno DOCUMENTS unificada para el disco de datos
+    data_drive = selected_drives.get("data", os.environ.get("DRIVE_DATA", "C:"))
+    if not data_drive.endswith(":"):
+        data_drive += ":"
+    user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
+    target_docs = os.path.join(f"{data_drive}\\Daniel", "Documents")
+    if os.path.exists(target_docs) or data_drive.upper() != "C:" or os.path.exists(f"{data_drive}\\Daniel"):
+        os.environ["DOCUMENTS"] = target_docs
+    elif not os.environ.get("DOCUMENTS"):
+        os.environ["DOCUMENTS"] = os.path.join(user_profile, "Documents")

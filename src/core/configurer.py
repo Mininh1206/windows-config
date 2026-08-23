@@ -12,7 +12,19 @@ logger = get_logger()
 
 def resolve_path_vars(path_str: str) -> str:
     user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
-    documents = os.environ.get("DOCUMENTS", os.path.join(user_profile, "Documents"))
+    documents = os.environ.get("DOCUMENTS")
+    if not documents:
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
+                val, _ = winreg.QueryValueEx(key, "Personal")
+                if val:
+                    documents = os.path.expandvars(val)
+        except Exception:
+            pass
+    if not documents:
+        documents = os.path.join(user_profile, "Documents")
+
     drive_apps = os.environ.get("DRIVE_APPS", os.environ.get("TARGET_DRIVE", "C:"))
     drive_games = os.environ.get("DRIVE_GAMES", "C:")
     drive_data = os.environ.get("DRIVE_DATA", "C:")
@@ -175,17 +187,34 @@ def restart_processes(
             return
 
     # 2. Relanzar por nombre de proceso si estaba activo
+    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+    local_app = os.environ.get("LOCALAPPDATA", "")
+
     for proc in to_restart:
         clean_name = proc[:-4] if proc.lower().endswith(".exe") else proc
         logger.log(f"Relanzando proceso '{clean_name}' tras aplicar configuracion...", "INFO")
         exe_path = shutil.which(f"{clean_name}.exe") or shutil.which(clean_name)
+        if not exe_path or not os.path.exists(exe_path):
+            for cand_dir in [
+                os.path.join(prog_files, clean_name),
+                os.path.join(prog_files_x86, clean_name),
+                os.path.join(local_app, "Programs", clean_name),
+                os.path.join(local_app, clean_name),
+            ]:
+                cand_file = os.path.join(cand_dir, f"{clean_name}.exe")
+                if os.path.exists(cand_file):
+                    exe_path = cand_file
+                    break
+
         if exe_path and os.path.exists(exe_path):
             launch_detached_process(exe_path, cwd=cwd or os.path.dirname(exe_path))
         else:
             try:
+                ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
                 cmd = [
-                    "powershell", "-NoProfile", "-NonInteractive", "-Command",
-                    f"$p = Start-Process -FilePath '{clean_name}' -WindowStyle Normal -PassThru -ErrorAction SilentlyContinue"
+                    ps_exe, "-NoProfile", "-NonInteractive", "-Command",
+                    f"Start-Process -FilePath '{clean_name}' -WindowStyle Normal -ErrorAction SilentlyContinue"
                 ]
                 subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=3)
             except Exception as e:
@@ -267,6 +296,17 @@ def apply_direct_configuration(
 
                     logger.log(f"Desplegando archivo '{src_name}' -> '{dest_path}'...", "INFO")
                     shutil.copy2(src_path, dest_path)
+
+                    # Despliegue dual de perfil/configuraciones de PowerShell en $HOME si Documents fue redirigido
+                    user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
+                    local_ps_dir = os.path.join(user_profile, "Documents", "PowerShell")
+                    if "PowerShell" in dest_path and not dest_path.startswith(local_ps_dir):
+                        try:
+                            os.makedirs(local_ps_dir, exist_ok=True)
+                            local_dest = os.path.join(local_ps_dir, src_name)
+                            shutil.copy2(src_path, local_dest)
+                        except Exception:
+                            pass
                 except Exception as e:
                     logger.log(f"Error al desplegar archivo '{src_name}': {e}", "ERROR")
                     overall_success = False
@@ -279,9 +319,12 @@ def apply_direct_configuration(
         logger.log(f"Ejecutando hook configure.ps1 ({script_ps1})...", "INFO")
         _notify("Ejecutando script de configuración...")
         try:
+            ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
+            ps1_norm = script_ps1.replace("\\", "/")
+            ps_command = f"$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $content = [System.IO.File]::ReadAllText('{ps1_norm}', [System.Text.Encoding]::UTF8); $sb = [ScriptBlock]::Create($content); & $sb"
             ps_cmd = [
-                "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-Command", f"$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; & '{script_ps1}'"
+                ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                "-Command", ps_command
             ]
             res = subprocess.run(ps_cmd, cwd=app_folder_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
             logger.log_raw(res.stdout)
@@ -319,8 +362,9 @@ def apply_direct_configuration(
         logger.log(f"Ejecutando comando de post-instalacion: '{cmd_strip}'...", "INFO")
         _notify("Ejecutando comandos post-instalación...")
         try:
+            ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
             ps_cmd = [
-                "powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-Command", f"$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {cmd_strip}"
             ]
             res = subprocess.run(ps_cmd, cwd=app_folder_path, capture_output=True, text=True, encoding="utf-8", errors="replace")

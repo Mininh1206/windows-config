@@ -70,6 +70,7 @@ class TestLocations(unittest.TestCase):
         self.assertEqual(os.environ.get("DRIVE_DATA"), "A:")
         self.assertEqual(os.environ.get("TARGET_DRIVE"), "A:")
         self.assertEqual(os.environ.get("TARGET_DRIVE_APPS"), "A:")
+        self.assertEqual(os.environ.get("DOCUMENTS"), "A:\\Daniel\\Documents")
 
 if __name__ == "__main__":
     unittest.main()
