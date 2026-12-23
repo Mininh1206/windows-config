@@ -1,50 +1,58 @@
-"""
-power.py — Módulo de gestión energética y prevención de suspensión (Keep-Awake).
-Mantiene el equipo despierto y la pantalla encendida durante la ejecución del instalador.
+"""Power management and sleep-prevention utilities (Keep-Awake).
+
+Keeps the Windows host awake and prevents display timeout during long-running
+installation pipelines by invoking kernel32.SetThreadExecutionState.
 """
 
 import sys
 from contextlib import contextmanager
-from src.core.logger import get_logger
+from typing import Iterator, Optional
 
-logger = get_logger()
+from src.core.logger import Logger, get_logger
 
-# Constantes de la API de Windows para SetThreadExecutionState
-ES_CONTINUOUS       = 0x80000000
-ES_SYSTEM_REQUIRED  = 0x00000001
+# Windows API flags for SetThreadExecutionState
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
 ES_DISPLAY_REQUIRED = 0x00000002
 ES_AWAYMODE_REQUIRED = 0x00000040
 
+
 @contextmanager
-def keep_awake():
+def keep_awake(log: Optional[Logger] = None) -> Iterator[None]:
+    """Prevent Windows system sleep and display off while executing a task.
+
+    Always restores the default power state in the finally block, even if the
+    wrapped operation raises an exception. Safely becomes a no-op on non-Windows.
     """
-    Context manager que previene la suspensión del sistema y el apagado de la pantalla
-    durante la ejecución de tareas prolongadas en Windows.
-    Restaura el estado original del sistema al salir.
-    """
-    is_windows = (sys.platform == "win32")
-    if not is_windows:
+    active_logger = log or get_logger()
+    if sys.platform != "win32":
         yield
         return
 
     try:
         import ctypes
+
         kernel32 = ctypes.windll.kernel32
-        # Solicitar que el sistema permanezca encendido y la pantalla activa
-        res = kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+        # Request both system and display to remain active until restored
+        flags = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+        res = kernel32.SetThreadExecutionState(flags)
         if res != 0:
-            logger.log("Modo Keep-Awake activado: la pantalla y el sistema no se suspenderán durante la instalación.", "DEBUG")
-    except Exception as e:
-        logger.log(f"Aviso al activar modo Keep-Awake: {e}", "DEBUG")
+            active_logger.debug(
+                "Keep-Awake enabled: system and display sleep suppressed",
+                flags=hex(flags),
+            )
+    except Exception as exc:
+        active_logger.debug("Unable to enable Keep-Awake", error=str(exc))
 
     try:
         yield
     finally:
         try:
             import ctypes
+
             kernel32 = ctypes.windll.kernel32
-            # Restaurar el comportamiento estándar de energía
+            # Restore standard Windows idle power behavior
             kernel32.SetThreadExecutionState(ES_CONTINUOUS)
-            logger.log("Modo Keep-Awake desactivado: restaurado comportamiento energético estándar.", "DEBUG")
-        except Exception:
-            pass
+            active_logger.debug("Keep-Awake disabled: standard power behavior restored")
+        except Exception as exc:
+            active_logger.debug("Unable to restore power state", error=str(exc))

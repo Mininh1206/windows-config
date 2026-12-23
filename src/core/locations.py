@@ -1,70 +1,101 @@
-"""
-locations.py — Gestor Modular y Declarativo de Ubicaciones y Discos de Destino.
-Permite definir, gestionar y solicitar secuencialmente unidades de disco para
-diferentes propósitos (Apps, Juegos, Datos, etc.) e inyectar variables de entorno de forma desacoplada.
+"""Declarative storage location and multi-drive configuration manager.
+
+Loads drive-mapping profiles from config/locations.json, detects available
+Windows volumes, prompts interactively when needed, and exports unified drive
+environment variables for downstream installers and hooks.
 """
 
-import os
-import sys
 import json
+import os
 import shutil
-from typing import List, Dict, Optional, Tuple
+from typing import Dict, List, Optional
 
+from src.core.logger import Logger, get_logger
+
+# Default fallback path to the repository-level locations configuration file
 LOCATIONS_CONFIG_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "config", "locations.json")
 )
 
-DEFAULT_LOCATIONS = [
+# Canonical default storage pools used when config/locations.json is absent
+DEFAULT_LOCATIONS: List[Dict[str, str]] = [
     {
         "id": "apps",
-        "name": "Aplicaciones y Entornos",
-        "description": "Programas portables, SDKs, editores, CLI y herramientas",
+        "name": "Applications & Runtimes",
+        "description": "Portable tools, SDKs, editors, CLIs, and runtimes",
         "env_var": "DRIVE_APPS",
         "preferred_drive": "A:",
         "fallback_drive": "C:",
-        "target_subpath": "Aplicaciones"
+        "target_subpath": "Apps",
     },
     {
         "id": "games",
-        "name": "Juegos y Bibliotecas",
-        "description": "Bibliotecas de Steam, Playnite, emuladores y launchers",
+        "name": "Games & Libraries",
+        "description": "Steam libraries, Playnite, emulators, and game launchers",
         "env_var": "DRIVE_GAMES",
         "preferred_drive": "J:",
         "fallback_drive": "C:",
-        "target_subpath": "Juegos"
+        "target_subpath": "Games",
     },
     {
         "id": "data",
-        "name": "Archivos, Modelos y Documentos",
-        "description": "Redirección de usuario (Documentos, Descargas), Obsidian y modelos LLM",
+        "name": "Files, Models & Documents",
+        "description": "User folder redirection (Documents, Downloads), vaults, and LLM models",
         "env_var": "DRIVE_DATA",
         "preferred_drive": "A:",
         "fallback_drive": "C:",
-        "target_subpath": "Daniel"
-    }
+        "target_subpath": "Data",
+    },
 ]
 
-def load_locations(config_path: str = LOCATIONS_CONFIG_PATH) -> List[Dict]:
-    """Carga la lista de ubicaciones declaradas en config/locations.json o devuelve los valores por defecto."""
+
+def _normalize_drive_letter(drive: str) -> str:
+    """Ensure a drive letter is uppercase and ends with a colon (e.g. 'C:')."""
+    clean = drive.upper().strip()
+    return clean if clean.endswith(":") else f"{clean}:"
+
+
+def load_locations(
+    config_path: str = LOCATIONS_CONFIG_PATH,
+    log: Optional[Logger] = None,
+) -> List[Dict[str, str]]:
+    """Load storage locations from config_path or fall back to DEFAULT_LOCATIONS."""
+    active_logger = log or get_logger()
     if os.path.exists(config_path):
         try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
+            with open(config_path, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
                 if isinstance(data, list) and len(data) > 0:
                     return data
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError) as exc:
+            active_logger.warning(
+                "Failed to load locations config; using defaults",
+                path=config_path,
+                error=str(exc),
+            )
     return [dict(loc) for loc in DEFAULT_LOCATIONS]
 
-def save_locations(locations: List[Dict], config_path: str = LOCATIONS_CONFIG_PATH) -> bool:
-    """Guarda la lista de ubicaciones en el archivo de configuración."""
+
+def save_locations(
+    locations: List[Dict[str, str]],
+    config_path: str = LOCATIONS_CONFIG_PATH,
+    log: Optional[Logger] = None,
+) -> bool:
+    """Persist storage locations as UTF-8 JSON to config_path."""
+    active_logger = log or get_logger()
     try:
         os.makedirs(os.path.dirname(config_path), exist_ok=True)
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(locations, f, indent=2, ensure_ascii=False)
+        with open(config_path, "w", encoding="utf-8") as handle:
+            json.dump(locations, handle, indent=2, ensure_ascii=False)
         return True
-    except Exception:
+    except OSError as exc:
+        active_logger.error(
+            "Failed to save locations config",
+            path=config_path,
+            error=str(exc),
+        )
         return False
+
 
 def add_custom_location(
     loc_id: str,
@@ -74,164 +105,165 @@ def add_custom_location(
     preferred_drive: str = "C:",
     fallback_drive: str = "C:",
     target_subpath: str = "",
-    config_path: str = LOCATIONS_CONFIG_PATH
+    config_path: str = LOCATIONS_CONFIG_PATH,
+    log: Optional[Logger] = None,
 ) -> bool:
-    """Añade o actualiza una ubicación de disco personalizada."""
-    locations = load_locations(config_path)
+    """Create or update a custom drive location entry in config_path."""
+    locations = load_locations(config_path, log=log)
     clean_id = loc_id.strip().lower()
-    
-    # Comprobar si ya existe para actualizar o agregar
-    updated = False
-    for loc in locations:
-        if loc.get("id", "").lower() == clean_id:
-            loc["name"] = name
-            loc["description"] = description
-            loc["env_var"] = env_var.upper()
-            loc["preferred_drive"] = preferred_drive.upper()
-            loc["fallback_drive"] = fallback_drive.upper()
-            loc["target_subpath"] = target_subpath
-            updated = True
-            break
-            
-    if not updated:
-        locations.append({
-            "id": clean_id,
-            "name": name,
-            "description": description,
-            "env_var": env_var.upper(),
-            "preferred_drive": preferred_drive.upper(),
-            "fallback_drive": fallback_drive.upper(),
-            "target_subpath": target_subpath
-        })
-        
-    return save_locations(locations, config_path)
 
-def detect_system_drives() -> List[Dict]:
-    """Detecta todas las unidades de disco activas y su espacio libre en GB."""
-    drives = []
+    entry = {
+        "id": clean_id,
+        "name": name,
+        "description": description,
+        "env_var": env_var.upper(),
+        "preferred_drive": _normalize_drive_letter(preferred_drive),
+        "fallback_drive": _normalize_drive_letter(fallback_drive),
+        "target_subpath": target_subpath,
+    }
+
+    # Update existing entry in place when the ID is already registered
+    for idx, loc in enumerate(locations):
+        if loc.get("id", "").lower() == clean_id:
+            locations[idx] = entry
+            return save_locations(locations, config_path, log=log)
+
+    locations.append(entry)
+    return save_locations(locations, config_path, log=log)
+
+
+def detect_system_drives() -> List[Dict[str, object]]:
+    """Scan mounted Windows drive letters and report free capacity in GB."""
+    drives: List[Dict[str, object]] = []
+    # Iterate over all 26 Windows drive letters to find mounted volumes
     for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
         drive_path = f"{letter}:\\"
         if os.path.exists(drive_path):
             try:
-                total, used, free = shutil.disk_usage(drive_path)
+                # Convert free bytes into gigabytes rounded to 2 decimals
+                _total, _used, free = shutil.disk_usage(drive_path)
                 free_gb = round(free / (1024**3), 2)
-                drives.append({"letter": f"{letter}:", "free_gb": free_gb, "path": drive_path})
-            except Exception:
-                drives.append({"letter": f"{letter}:", "free_gb": 0.0, "path": drive_path})
+            except OSError:
+                free_gb = 0.0
+            drives.append({"letter": f"{letter}:", "free_gb": free_gb, "path": drive_path})
     return drives
 
-def select_best_default_drive(preferred: str, fallback: str = "C:", available_drives: Optional[List[Dict]] = None) -> str:
-    """Selecciona la unidad preferida si existe en el sistema; de lo contrario usa fallback o la primera disponible."""
+
+def select_best_default_drive(
+    preferred: str,
+    fallback: str = "C:",
+    available_drives: Optional[List[Dict[str, object]]] = None,
+) -> str:
+    """Pick the preferred drive if mounted, else fallback, else C: or first available."""
     if available_drives is None:
         available_drives = detect_system_drives()
-    
-    available_letters = {d["letter"].upper() for d in available_drives}
-    
-    pref_clean = preferred.upper().strip()
-    if not pref_clean.endswith(":"):
-        pref_clean += ":"
+
+    available_letters = {str(d["letter"]).upper() for d in available_drives}
+
+    pref_clean = _normalize_drive_letter(preferred)
     if pref_clean in available_letters:
         return pref_clean
-        
-    fall_clean = fallback.upper().strip()
-    if not fall_clean.endswith(":"):
-        fall_clean += ":"
+
+    fall_clean = _normalize_drive_letter(fallback)
     if fall_clean in available_letters:
         return fall_clean
-        
-    return "C:" if "C:" in available_letters else (available_drives[0]["letter"] if available_drives else "C:")
+
+    if "C:" in available_letters:
+        return "C:"
+    return str(available_drives[0]["letter"]) if available_drives else "C:"
+
 
 def prompt_all_locations(
     cli_overrides: Optional[Dict[str, str]] = None,
     interactive: bool = True,
-    config_path: str = LOCATIONS_CONFIG_PATH
+    config_path: str = LOCATIONS_CONFIG_PATH,
 ) -> Dict[str, str]:
-    """
-    Solicita secuencialmente al usuario la selección de unidad de disco para cada ubicación registrada.
-    Si se ejecutan flags CLI (o modo no interactivo), aplica las elecciones correspondientes.
-    """
+    """Resolve target drives for every configured location via CLI, defaults, or TUI."""
     from src.core.tui import tui_select_menu
-    
+
     locations = load_locations(config_path)
     available_drives = detect_system_drives()
-    selected_drives = {}
-    cli_overrides = cli_overrides or {}
-    
+    selected_drives: Dict[str, str] = {}
+    overrides = cli_overrides or {}
     total_locs = len(locations)
-    
+
     for idx, loc in enumerate(locations, 1):
         loc_id = loc["id"]
         loc_name = loc.get("name", loc_id.capitalize())
         loc_desc = loc.get("description", "")
-        preferred = loc.get("preferred_drive", "C:")
-        fallback = loc.get("fallback_drive", "C:")
-        
-        default_choice = select_best_default_drive(preferred, fallback, available_drives)
-        
-        # 1. Comprobar si vino especificado por CLI
-        if loc_id in cli_overrides and cli_overrides[loc_id]:
-            drive_val = cli_overrides[loc_id].upper()
-            if not drive_val.endswith(":"):
-                drive_val += ":"
-            selected_drives[loc_id] = drive_val
+        default_choice = select_best_default_drive(
+            loc.get("preferred_drive", "C:"),
+            loc.get("fallback_drive", "C:"),
+            available_drives,
+        )
+
+        # 1. Explicit CLI override takes top precedence
+        if loc_id in overrides and overrides[loc_id]:
+            selected_drives[loc_id] = _normalize_drive_letter(overrides[loc_id])
             continue
-            
-        # 2. Si no es interactivo (test mode, dry-run CLI), usar el mejor valor por defecto
+
+        # 2. Non-interactive runs (CI, dry-run, test mode) select the best default
         if not interactive:
             selected_drives[loc_id] = default_choice
             continue
-            
-        # 3. Prompt TUI interactivo
+
+        # 3. Interactive TUI selection menu
         options = []
-        for d in available_drives:
-            is_rec = " ★ [Recomendado]" if d["letter"].upper() == default_choice.upper() else ""
-            options.append({
-                "label": f"Unidad {d['letter']}{is_rec}",
-                "badge": d['letter'],
-                "detail": f"Espacio Libre: {d['free_gb']} GB",
-                "value": d['letter']
-            })
-            
-        title = f"SELECCIÓN DE DISCO [{idx}/{total_locs}]: {loc_name.upper()}"
-        subtitle = f"{loc_desc} (Recomendado: {default_choice})"
-        
-        sel = tui_select_menu(title, options, subtitle=subtitle)
-        selected_drives[loc_id] = sel["value"] if sel else default_choice
+        for drive in available_drives:
+            letter = str(drive["letter"])
+            rec_tag = " * [Recommended]" if letter.upper() == default_choice.upper() else ""
+            options.append(
+                {
+                    "label": f"Drive {letter}{rec_tag}",
+                    "badge": letter,
+                    "detail": f"Free Space: {drive['free_gb']} GB",
+                    "value": letter,
+                }
+            )
+
+        title = f"DRIVE SELECTION [{idx}/{total_locs}]: {loc_name.upper()}"
+        subtitle = f"{loc_desc} (Recommended: {default_choice})"
+        selected = tui_select_menu(title, options, subtitle=subtitle)
+        selected_drives[loc_id] = selected["value"] if selected else default_choice
 
     return selected_drives
 
-def export_location_env_vars(selected_drives: Dict[str, str], config_path: str = LOCATIONS_CONFIG_PATH):
-    """
-    Inyecta todas las variables de entorno de disco en os.environ de forma unificada.
-    Garantiza compatibilidad con $env:DRIVE_<ID>, $env:TARGET_DRIVE_<ID> y el clásico $env:TARGET_DRIVE.
-    """
+
+def export_location_env_vars(
+    selected_drives: Dict[str, str],
+    config_path: str = LOCATIONS_CONFIG_PATH,
+) -> None:
+    """Export all configured drive environment variables into os.environ."""
     locations = load_locations(config_path)
-    
-    # 1. Inyectar variables configuradas para cada ubicación
+    data_subpath = "Data"
+
+    # 1. Export per-location DRIVE_<ID> and TARGET_DRIVE_<ID> variables
     for loc in locations:
         loc_id = loc["id"]
         env_var = loc.get("env_var", f"DRIVE_{loc_id.upper()}")
-        chosen_drive = selected_drives.get(loc_id, loc.get("preferred_drive", "C:"))
-        
-        if not chosen_drive.endswith(":"):
-            chosen_drive += ":"
-            
+        chosen_drive = _normalize_drive_letter(
+            selected_drives.get(loc_id, loc.get("preferred_drive", "C:"))
+        )
         os.environ[env_var] = chosen_drive
         os.environ[f"TARGET_DRIVE_{loc_id.upper()}"] = chosen_drive
-        
-    # 2. Variable global estándar TARGET_DRIVE (apunta al disco de apps)
-    apps_drive = selected_drives.get("apps", os.environ.get("DRIVE_APPS", "C:"))
-    if not apps_drive.endswith(":"):
-        apps_drive += ":"
+        if loc_id == "data" and loc.get("target_subpath"):
+            data_subpath = loc["target_subpath"]
+
+    # 2. Export global TARGET_DRIVE pointing to the applications volume
+    apps_drive = _normalize_drive_letter(
+        selected_drives.get("apps", os.environ.get("DRIVE_APPS", "C:"))
+    )
     os.environ["TARGET_DRIVE"] = apps_drive
 
-    # 3. Variable de entorno DOCUMENTS unificada para el disco de datos
-    data_drive = selected_drives.get("data", os.environ.get("DRIVE_DATA", "C:"))
-    if not data_drive.endswith(":"):
-        data_drive += ":"
+    # 3. Export unified DOCUMENTS path derived from the data location's target_subpath
+    data_drive = _normalize_drive_letter(
+        selected_drives.get("data", os.environ.get("DRIVE_DATA", "C:"))
+    )
     user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
-    target_docs = os.path.join(f"{data_drive}\\Daniel", "Documents")
-    if os.path.exists(target_docs) or data_drive.upper() != "C:" or os.path.exists(f"{data_drive}\\Daniel"):
+    data_root = os.path.join(f"{data_drive}\\", data_subpath)
+    target_docs = os.path.join(data_root, "Documents")
+
+    if os.path.exists(target_docs) or data_drive.upper() != "C:" or os.path.exists(data_root):
         os.environ["DOCUMENTS"] = target_docs
     elif not os.environ.get("DOCUMENTS"):
         os.environ["DOCUMENTS"] = os.path.join(user_profile, "Documents")
