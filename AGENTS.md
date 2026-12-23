@@ -9,7 +9,7 @@ Guía canónica de arquitectura, convenciones, gobernanza y memoria viva del rep
 1. **Memoria viva ("Recuerda..."):** Ante cualquier decisión de arquitectura o preferencia explícita del usuario, registrarla inmediatamente en la sección **7. Decisiones y Memoria del Proyecto**.
 2. **Decisiones abiertas:** Nunca asumir unilateralmente cambios de arquitectura, alcance o UX; plantear opciones claras antes de modificar código.
 3. **Política de publicación ("Súbelo"):** Prohibido crear GitHub Releases o enviar PRs a `microsoft/winget-pkgs` sin visto bueno explícito tras pruebas en VM. Se permite `commit` + `push` a `main` cuando el usuario lo autorice para pruebas.
-4. **Uso sistemático de skills:** Activar siempre la skill aplicable (`.agents/skills/add-app`, `windows-config`, `tdd`, `python-testing-patterns`, `git-commits`, `publish-release`, `create-readme`, `memory-keeper`).
+4. **Uso sistemático de skills:** Activar siempre la skill de proyecto aplicable (`.agents/skills/add-app`, `windows-config`, `publish-release`) junto a las skills globales (`clean-tdd-developer`, `git-commits`, `gh-cli`, `winget-publish`, `create-readme`, `memory-keeper`).
 5. **Privacidad en repositorio público:** Este repositorio es **público**. Prohibido subir tokens, credenciales, nombres de empleadores/clientes (ej. detectar CLSIDs de OneDrive dinámicamente en lugar de hardcodear nombres o GUIDs de máquina) o rutas con nombres de usuario de sistema hardcodeados (`C:\Users\danie` → usar `$env:LOCALAPPDATA`, `$env:USERPROFILE` o `@user.localappdata`).
 6. **Seguridad absoluta en pruebas:** Ningún test unitario ni validador puede escribir sobre rutas reales del sistema operativo; usar siempre `tempfile.TemporaryDirectory()` y mocks.
 
