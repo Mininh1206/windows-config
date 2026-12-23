@@ -1,406 +1,305 @@
+"""Declarative post-installation configuration engine for Windows applications.
+
+Deploys static dotfiles with timestamped backups, enforces path-traversal
+guards, runs configure.ps1/configure.py hooks with UTF-8 safety and zero
+command-line path interpolation, applies environment variables, and coordinates
+process stop/restart lifecycles.
+"""
+
+import datetime
+import json
 import os
-import sys
-import re
-import time
 import shutil
 import subprocess
-import datetime
-from typing import Callable, Optional, List
-from src.core.logger import get_logger
+import sys
+from typing import Callable, Dict, List, Optional
 
-logger = get_logger()
+from src.core.logger import Logger, get_logger
+from src.core.paths import resolve_path_vars, safe_join_within
+from src.core.process_manager import (
+    is_process_running,
+    launch_detached_process,
+    restart_processes,
+    stop_processes,
+)
 
-def resolve_path_vars(path_str: str) -> str:
-    user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
-    documents = os.environ.get("DOCUMENTS")
-    if not documents:
+# Generous timeout for configuration hooks that may install modules or run DISM
+CONFIG_HOOK_TIMEOUT_SEC = 300
+CONFIG_COMMAND_TIMEOUT_SEC = 180
+
+# Re-export symbols for backward compatibility with existing callers and tests
+__all__ = [
+    "resolve_path_vars",
+    "is_process_running",
+    "stop_processes",
+    "launch_detached_process",
+    "restart_processes",
+    "apply_direct_configuration",
+]
+
+
+def _deploy_static_files(
+    app_folder_path: str,
+    file_rules: List[Dict],
+    notify: Callable[[str], None],
+    log: Logger,
+) -> bool:
+    """Copy declared static dotfiles from files/ to resolved OS destinations."""
+    overall_ok = True
+    files_dir = os.path.join(app_folder_path, "files")
+
+    for rule in file_rules:
+        src_name = rule.get("source")
+        dest_raw = rule.get("destination")
+        create_backup = rule.get("create_backup", True)
+        if not src_name or not dest_raw:
+            continue
+
+        # Block path-traversal attempts inside manifest source references
         try:
-            import winreg
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as key:
-                val, _ = winreg.QueryValueEx(key, "Personal")
-                if val:
-                    documents = os.path.expandvars(val)
-        except Exception:
-            pass
-    if not documents:
-        documents = os.path.join(user_profile, "Documents")
+            src_path = safe_join_within(files_dir, src_name)
+        except ValueError as exc:
+            log.error("Blocked unsafe source path in manifest", source=src_name, error=str(exc))
+            overall_ok = False
+            continue
 
-    drive_apps = os.environ.get("DRIVE_APPS", os.environ.get("TARGET_DRIVE", "C:"))
-    drive_games = os.environ.get("DRIVE_GAMES", "C:")
-    drive_data = os.environ.get("DRIVE_DATA", "C:")
-    target_drive = os.environ.get("TARGET_DRIVE", drive_apps)
+        dest_path = resolve_path_vars(dest_raw)
+        if not os.path.exists(src_path):
+            log.warning("Declared source file missing", source=src_name, files_dir=files_dir)
+            continue
 
-    # 1. Reemplazos de alias de disco y rutas estándar
-    path_str = path_str.replace("$DRIVE_APPS", drive_apps)
-    path_str = path_str.replace("$DRIVE_GAMES", drive_games)
-    path_str = path_str.replace("$DRIVE_DATA", drive_data)
-    path_str = path_str.replace("$TARGET_DRIVE", target_drive)
-    path_str = path_str.replace("$HOME", user_profile)
-    path_str = path_str.replace("$env:DOCUMENTS", documents)
+        # Ensure target directory exists and back up any pre-existing file
+        try:
+            notify(f"Deploying {src_name}...")
+            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+            if os.path.exists(dest_path) and create_backup:
+                # Preserve the original file using a sortable timestamp suffix
+                bak_suffix = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                bak_path = f"{dest_path}.bak_{bak_suffix}"
+                log.warning("Creating backup before overwrite", backup=bak_path)
+                shutil.copy2(dest_path, bak_path)
 
-    # 2. Reemplazo dinámico de cualquier variable estilo PowerShell ($env:VAR o $env:VAR(x86))
-    def _replace_env_var(match):
-        var_name = match.group(1)
-        val = os.environ.get(var_name)
-        return val if val is not None else match.group(0)
+            # Copy while preserving metadata timestamps
+            log.info("Deploying static file", source=src_name, destination=dest_path)
+            shutil.copy2(src_path, dest_path)
+        except OSError as exc:
+            log.error("Failed to deploy static file", source=src_name, error=str(exc))
+            overall_ok = False
 
-    path_str = re.sub(r'\$env:([a-zA-Z0-9_]+(?:\([a-zA-Z0-9_]+\))?)', _replace_env_var, path_str)
+    return overall_ok
 
-    # 3. Alias directos como $ProgramData
-    path_str = path_str.replace("$ProgramData", os.environ.get("ProgramData", r"C:\ProgramData"))
 
-    # 4. Expansión estándar de variables Windows (%VAR%)
-    path_str = os.path.expandvars(path_str)
-    return os.path.normpath(path_str)
+def _run_config_hook(
+    app_folder_path: str,
+    notify: Callable[[str], None],
+    log: Logger,
+) -> tuple[bool, bool]:
+    """Execute configure.ps1 or configure.py if present. Returns (ok, ps1_ran)."""
+    script_ps1 = os.path.join(app_folder_path, "configure.ps1")
+    script_py = os.path.join(app_folder_path, "configure.py")
 
-def is_process_running(process_name: str) -> bool:
-    """Verifica si un proceso está actualmente en ejecución en Windows."""
-    if not process_name:
-        return False
-    clean_name = process_name[:-4] if process_name.lower().endswith(".exe") else process_name
-    try:
-        cmd = [
-            "powershell", "-NoProfile", "-NonInteractive", "-Command",
-            f"$OutputEncoding = [System.Text.Encoding]::UTF8; if (Get-Process -Name '{clean_name}' -ErrorAction SilentlyContinue) {{ exit 0 }} else {{ exit 1 }}"
-        ]
-        res = subprocess.run(cmd, capture_output=True, timeout=5)
-        return res.returncode == 0
-    except Exception:
-        return False
+    if os.path.exists(script_ps1):
+        log.info("Executing configure.ps1 hook", script=script_ps1)
+        notify("Running configuration script...")
+        try:
+            ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
+            # Pass script path via environment variable to eliminate command interpolation
+            hook_env = dict(os.environ)
+            hook_env["_WC_SCRIPT_PATH"] = script_ps1
+            ps_command = (
+                "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+                "$content = [System.IO.File]::ReadAllText($env:_WC_SCRIPT_PATH, [System.Text.Encoding]::UTF8); "
+                "$sb = [ScriptBlock]::Create($content); & $sb"
+            )
+            ps_cmd = [
+                ps_exe,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                ps_command,
+            ]
+            res = subprocess.run(
+                ps_cmd,
+                cwd=app_folder_path,
+                env=hook_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=CONFIG_HOOK_TIMEOUT_SEC,
+            )
+            log.log_raw(res.stdout)
+            log.log_raw(res.stderr)
+            if res.returncode != 0:
+                log.warning("configure.ps1 exited with non-zero code", returncode=res.returncode)
+            return True, True
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.error("Failed to execute configure.ps1", error=str(exc))
+            return False, False
 
-def stop_processes(process_names: List[str]) -> List[str]:
-    """Detiene los procesos indicados si están en ejecución y retorna la lista de los que estaban activos."""
-    active_procs = []
-    if not process_names:
-        return active_procs
+    # Support Python hooks as an alternative to PowerShell hooks
+    if os.path.exists(script_py):
+        log.info("Executing configure.py hook", script=script_py)
+        notify("Running configuration script...")
+        try:
+            # Invoke with the active Python interpreter to preserve venv/packages
+            res = subprocess.run(
+                [sys.executable, script_py],
+                cwd=app_folder_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=CONFIG_HOOK_TIMEOUT_SEC,
+            )
+            log.log_raw(res.stdout)
+            log.log_raw(res.stderr)
+            if res.returncode != 0:
+                log.warning("configure.py exited with non-zero code", returncode=res.returncode)
+            return True, False
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.error("Failed to execute configure.py", error=str(exc))
+            return False, False
 
-    for proc in process_names:
-        clean_name = proc[:-4] if proc.lower().endswith(".exe") else proc
-        if is_process_running(clean_name):
-            active_procs.append(clean_name)
-            logger.log(f"Deteniendo proceso activo '{clean_name}' para desplegar configuracion...", "INFO")
-            try:
-                cmd = [
-                    "powershell", "-NoProfile", "-NonInteractive", "-Command",
-                    f"Stop-Process -Name '{clean_name}' -Force -ErrorAction SilentlyContinue"
-                ]
-                subprocess.run(cmd, capture_output=True, timeout=5)
-            except Exception as e:
-                logger.log(f"Aviso al detener proceso '{clean_name}': {e}", "WARNING")
+    return True, False
 
-    if active_procs:
-        time.sleep(1)
 
-    return active_procs
+def _run_post_commands(
+    app_folder_path: str,
+    commands: List[str],
+    ps1_executed: bool,
+    notify: Callable[[str], None],
+    log: Logger,
+) -> bool:
+    """Run declarative post-install PowerShell commands from manifest.json."""
+    overall_ok = True
+    ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
 
-def launch_detached_process(executable_path: str, cwd: Optional[str] = None) -> bool:
-    """Lanza un ejecutable de forma desasociada y no bloqueante en Windows."""
-    if not executable_path:
-        return False
-    try:
-        if hasattr(os, "startfile") and os.path.exists(executable_path):
-            os.startfile(executable_path)
-            return True
-        cmd = [
-            "powershell", "-NoProfile", "-NonInteractive", "-Command",
-            f"$p = Start-Process -FilePath '{executable_path}' -WindowStyle Normal -PassThru -ErrorAction SilentlyContinue"
-        ]
-        subprocess.run(cmd, cwd=cwd or os.path.dirname(executable_path), capture_output=True, timeout=3)
-        return True
-    except Exception as e:
-        logger.log(f"Aviso al lanzar proceso desasociado '{executable_path}': {e}", "DEBUG")
-        return False
+    # Execute each manifest command in sequence, skipping duplicate hook calls
+    for cmd_str in commands:
+        cmd_strip = cmd_str.strip()
+        if not cmd_strip or ("configure.ps1" in cmd_strip and ps1_executed):
+            continue
 
-def restart_processes(
-    process_names: List[str],
-    launch_executable: Optional[str] = None,
-    active_processes: Optional[List[str]] = None,
-    cwd: Optional[str] = None
-):
-    """
-    Reinicia o relanza los procesos que estaban previamente activos o cuyo ejecutable fue indicado.
-    """
-    to_restart = active_processes if active_processes is not None else process_names
-    if not to_restart and not launch_executable:
-        return
+        # Run non-interactively with UTF-8 output encoding enforced
+        log.info("Executing post-install command", command=cmd_strip)
+        notify("Running post-install commands...")
+        try:
+            ps_cmd = [
+                ps_exe,
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                (
+                    "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+                    f"[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {cmd_strip}"
+                ),
+            ]
+            res = subprocess.run(
+                ps_cmd,
+                cwd=app_folder_path,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=CONFIG_COMMAND_TIMEOUT_SEC,
+            )
+            log.log_raw(res.stdout)
+            log.log_raw(res.stderr)
+            if res.returncode != 0:
+                log.warning("Post-install command exited non-zero", returncode=res.returncode)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log.error("Post-install command failed", command=cmd_strip, error=str(exc))
+            overall_ok = False
 
-    # 1. Si hay un launch_executable explícito o candidatos
-    if launch_executable:
-        resolved_exe = resolve_path_vars(launch_executable)
-        target_exe = None
-        if os.path.exists(resolved_exe):
-            target_exe = resolved_exe
-        else:
-            # Comprobar ubicaciones alternativas estándar si la ruta exacta no existió
-            exe_basename = os.path.basename(resolved_exe)
-            prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-            prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-            local_app = os.environ.get("LOCALAPPDATA", "")
+    return overall_ok
 
-            # 1. Comprobación rápida por PATH
-            which_cand = shutil.which(exe_basename)
-            if which_cand and os.path.exists(which_cand):
-                target_exe = which_cand
-
-            # 2. Búsqueda genérica desacoplada en raíces estándar
-            if not target_exe:
-                search_roots = [
-                    prog_files,
-                    prog_files_x86,
-                    os.path.join(local_app, "Programs"),
-                    local_app
-                ]
-                for sroot in search_roots:
-                    if not os.path.exists(sroot):
-                        continue
-                    direct_c = os.path.join(sroot, exe_basename)
-                    if os.path.exists(direct_c):
-                        target_exe = direct_c
-                        break
-                    try:
-                        for entry in os.listdir(sroot):
-                            sub = os.path.join(sroot, entry)
-                            if os.path.isdir(sub):
-                                sub_cand = os.path.join(sub, exe_basename)
-                                if os.path.exists(sub_cand):
-                                    target_exe = sub_cand
-                                    break
-                                # 2 niveles de profundidad para carpetas como Microsoft\App
-                                try:
-                                    for sub_entry in os.listdir(sub):
-                                        sub2 = os.path.join(sub, sub_entry)
-                                        if os.path.isdir(sub2):
-                                            sub2_cand = os.path.join(sub2, exe_basename)
-                                            if os.path.exists(sub2_cand):
-                                                target_exe = sub2_cand
-                                                break
-                                except (OSError, PermissionError):
-                                    pass
-                        if target_exe:
-                            break
-                    except (OSError, PermissionError):
-                        continue
-
-        if target_exe:
-            logger.log(f"Relanzando aplicacion mediante '{target_exe}'...", "INFO")
-            launch_detached_process(target_exe, cwd=cwd or os.path.dirname(target_exe))
-            return
-
-    # 2. Relanzar por nombre de proceso si estaba activo
-    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-    prog_files_x86 = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
-    local_app = os.environ.get("LOCALAPPDATA", "")
-
-    for proc in to_restart:
-        clean_name = proc[:-4] if proc.lower().endswith(".exe") else proc
-        logger.log(f"Relanzando proceso '{clean_name}' tras aplicar configuracion...", "INFO")
-        exe_path = shutil.which(f"{clean_name}.exe") or shutil.which(clean_name)
-        if not exe_path or not os.path.exists(exe_path):
-            for cand_dir in [
-                os.path.join(prog_files, clean_name),
-                os.path.join(prog_files_x86, clean_name),
-                os.path.join(local_app, "Programs", clean_name),
-                os.path.join(local_app, clean_name),
-            ]:
-                cand_file = os.path.join(cand_dir, f"{clean_name}.exe")
-                if os.path.exists(cand_file):
-                    exe_path = cand_file
-                    break
-
-        if exe_path and os.path.exists(exe_path):
-            launch_detached_process(exe_path, cwd=cwd or os.path.dirname(exe_path))
-        else:
-            try:
-                ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
-                cmd = [
-                    ps_exe, "-NoProfile", "-NonInteractive", "-Command",
-                    f"Start-Process -FilePath '{clean_name}' -WindowStyle Normal -ErrorAction SilentlyContinue"
-                ]
-                subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=3)
-            except Exception as e:
-                logger.log(f"Aviso al relanzar proceso '{clean_name}': {e}", "DEBUG")
 
 def apply_direct_configuration(
     app_folder_path: str,
     target_paths: dict,
     dry_run: bool = False,
-    progress_callback: Optional[Callable[[str], None]] = None
+    progress_callback: Optional[Callable[[str], None]] = None,
+    log: Optional[Logger] = None,
 ) -> bool:
+    """Apply files, hooks, commands, env vars, and process restarts for an app."""
+    _ = target_paths
+    active_logger = log or get_logger()
     manifest_path = os.path.join(app_folder_path, "manifest.json")
+    # Return early when the manifest is missing or unreadable
     if not os.path.exists(manifest_path):
         return False
 
-    import json
     try:
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            manifest = json.load(f)
-    except Exception as e:
-        logger.log(f"Error al leer manifiesto en {manifest_path}: {e}", "ERROR")
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, json.JSONDecodeError) as exc:
+        active_logger.error("Failed to read manifest", path=manifest_path, error=str(exc))
         return False
 
+    # Short-circuit in dry-run mode without mutating files or processes
     app_name = manifest.get("name", "Unknown")
     config_meta = manifest.get("config", {})
 
-    def _notify(msg: str):
+    def _notify(msg: str) -> None:
         if progress_callback:
             progress_callback(msg)
 
-    logger.log(f"Aplicando configuracion directa para '{app_name}'...", "INFO")
-    _notify("Aplicando configuración directa...")
+    active_logger.info("Applying direct configuration", app=app_name)
+    _notify("Applying direct configuration...")
 
     if dry_run:
-        logger.log(f"[SIMULACION] Se aplicaria la configuracion directa de '{app_name}' ({app_folder_path}).", "INFO")
-        _notify("Simulación de configuración...")
+        active_logger.info("Simulated direct configuration", app=app_name, path=app_folder_path)
+        _notify("Simulating configuration...")
         return True
 
-    # Obtener configuración de ciclo de vida de procesos
-    restart_procs_raw = config_meta.get("restart_process", [])
-    if isinstance(restart_procs_raw, str):
-        restart_procs = [restart_procs_raw]
-    else:
-        restart_procs = list(restart_procs_raw)
-
+    # 0. Stop active processes declared in restart_process before touching files
+    restart_raw = config_meta.get("restart_process", [])
+    restart_procs = [restart_raw] if isinstance(restart_raw, str) else list(restart_raw)
     launch_exe = config_meta.get("launch_executable")
 
-    # 0. Detener procesos activos para prevenir bloqueos de archivos de configuración
-    active_procs = []
+    active_procs: List[str] = []
     if restart_procs:
-        _notify("Comprobando procesos en ejecución...")
-        active_procs = stop_processes(restart_procs)
+        _notify("Checking running processes...")
+        active_procs = stop_processes(restart_procs, log=active_logger)
 
-    overall_success = True
-    files_dir = os.path.join(app_folder_path, "files")
-    script_ps1 = os.path.join(app_folder_path, "configure.ps1")
-    script_py = os.path.join(app_folder_path, "configure.py")
+    # 1-3. Deploy static files, run hooks, and run inline commands
+    files_ok = _deploy_static_files(
+        app_folder_path, config_meta.get("files", []), _notify, active_logger
+    )
+    hook_ok, ps1_executed = _run_config_hook(app_folder_path, _notify, active_logger)
+    cmds_ok = _run_post_commands(
+        app_folder_path, config_meta.get("commands", []), ps1_executed, _notify, active_logger
+    )
+    overall_success = files_ok and hook_ok and cmds_ok
 
-    # 1. Copia y despliegue de archivos estáticos declarados
-    file_rules = config_meta.get("files", [])
-    for rule in file_rules:
-        src_name = rule.get("source")
-        dest_raw = rule.get("destination")
-        create_backup = rule.get("create_backup", True)
+    # 4. Export declared environment variables into the active session
+    for var_name, var_val in config_meta.get("environment_vars", {}).items():
+        resolved_val = resolve_path_vars(str(var_val))
+        active_logger.info("Setting environment variable", name=var_name, value=resolved_val)
+        os.environ[var_name] = resolved_val
 
-        if src_name and dest_raw:
-            src_path = os.path.join(files_dir, src_name)
-            dest_path = resolve_path_vars(dest_raw)
-
-            if os.path.exists(src_path):
-                try:
-                    _notify(f"Desplegando {src_name}...")
-                    os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-                    if os.path.exists(dest_path) and create_backup:
-                        bak_suffix = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-                        bak_path = f"{dest_path}.bak_{bak_suffix}"
-                        logger.log(f"Generando copia de respaldo en '{bak_path}'...", "WARNING")
-                        shutil.copy2(dest_path, bak_path)
-
-                    logger.log(f"Desplegando archivo '{src_name}' -> '{dest_path}'...", "INFO")
-                    shutil.copy2(src_path, dest_path)
-
-                    # Despliegue dual de perfil/configuraciones de PowerShell en $HOME si Documents fue redirigido
-                    user_profile = os.environ.get("USERPROFILE", os.path.expanduser("~"))
-                    local_ps_dir = os.path.join(user_profile, "Documents", "PowerShell")
-                    if "PowerShell" in dest_path and not dest_path.startswith(local_ps_dir):
-                        try:
-                            os.makedirs(local_ps_dir, exist_ok=True)
-                            local_dest = os.path.join(local_ps_dir, src_name)
-                            shutil.copy2(src_path, local_dest)
-                        except Exception:
-                            pass
-                except Exception as e:
-                    logger.log(f"Error al desplegar archivo '{src_name}': {e}", "ERROR")
-                    overall_success = False
-            else:
-                logger.log(f"Aviso: Archivo de origen '{src_name}' no encontrado en {files_dir}.", "WARNING")
-
-    # 2. Ejecución de scripts hooks (configure.ps1 o configure.py)
-    ps1_executed = False
-    if os.path.exists(script_ps1):
-        logger.log(f"Ejecutando hook configure.ps1 ({script_ps1})...", "INFO")
-        _notify("Ejecutando script de configuración...")
-        try:
-            ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
-            ps1_norm = script_ps1.replace("\\", "/")
-            ps_command = f"$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $content = [System.IO.File]::ReadAllText('{ps1_norm}', [System.Text.Encoding]::UTF8); $sb = [ScriptBlock]::Create($content); & $sb"
-            ps_cmd = [
-                ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-Command", ps_command
-            ]
-            res = subprocess.run(ps_cmd, cwd=app_folder_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            logger.log_raw(res.stdout)
-            logger.log_raw(res.stderr)
-            ps1_executed = True
-            if res.returncode != 0:
-                logger.log(f"configure.ps1 finalizó con código {res.returncode}.", "WARNING")
-        except Exception as e:
-            logger.log(f"Error al ejecutar configure.ps1: {e}", "ERROR")
-            overall_success = False
-
-    elif os.path.exists(script_py):
-        logger.log(f"Ejecutando hook configure.py ({script_py})...", "INFO")
-        _notify("Ejecutando script de configuración...")
-        try:
-            cmd = [sys.executable, script_py]
-            res = subprocess.run(cmd, cwd=app_folder_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            logger.log_raw(res.stdout)
-            logger.log_raw(res.stderr)
-            if res.returncode != 0:
-                logger.log(f"configure.py finalizó con código {res.returncode}.", "WARNING")
-        except Exception as e:
-            logger.log(f"Error al ejecutar configure.py: {e}", "ERROR")
-            overall_success = False
-
-    # 3. Comandos declarados en manifest.json
-    commands = config_meta.get("commands", [])
-    for cmd_str in commands:
-        cmd_strip = cmd_str.strip()
-        if not cmd_strip:
-            continue
-        if "configure.ps1" in cmd_strip and ps1_executed:
-            continue
-
-        logger.log(f"Ejecutando comando de post-instalacion: '{cmd_strip}'...", "INFO")
-        _notify("Ejecutando comandos post-instalación...")
-        try:
-            ps_exe = "pwsh" if shutil.which("pwsh") else "powershell"
-            ps_cmd = [
-                ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                "-Command", f"$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {cmd_strip}"
-            ]
-            res = subprocess.run(ps_cmd, cwd=app_folder_path, capture_output=True, text=True, encoding="utf-8", errors="replace")
-            logger.log_raw(res.stdout)
-            logger.log_raw(res.stderr)
-            if res.returncode != 0:
-                logger.log(f"Comando post-instalacion retorno codigo {res.returncode}.", "WARNING")
-        except Exception as e:
-            logger.log(f"Error al ejecutar comando post-instalacion '{cmd_strip}': {e}", "ERROR")
-            overall_success = False
-
-    # 4. Variables de entorno declaradas
-    env_vars = config_meta.get("environment_vars", {})
-    for var_name, var_val in env_vars.items():
-        try:
-            resolved_val = resolve_path_vars(str(var_val))
-            logger.log(f"Registrando variable de entorno: {var_name}={resolved_val}", "INFO")
-            os.environ[var_name] = resolved_val
-        except Exception as e:
-            logger.log(f"Error al registrar variable de entorno {var_name}: {e}", "WARNING")
-
-    # 5. Reinicio / relanzamiento de procesos si estaban activos o si se especificó launch_executable
+    # 5. Relaunch stopped processes or explicit launch_executable
     if restart_procs or launch_exe:
-        _notify("Reiniciando procesos asociados...")
+        _notify("Restarting associated processes...")
         restart_processes(
             restart_procs,
             launch_executable=launch_exe,
             active_processes=active_procs,
-            cwd=app_folder_path
+            cwd=app_folder_path,
+            log=active_logger,
         )
 
     if overall_success:
-        logger.log(f"Configuracion directa de '{app_name}' finalizada con exito.", "SUCCESS")
-        _notify("Configuración completada con éxito.")
+        active_logger.log("Direct configuration completed successfully", "SUCCESS", app=app_name)
+        _notify("Configuration completed.")
     else:
-        logger.log(f"Configuracion directa de '{app_name}' finalizada con advertencias o errores.", "WARNING")
-        _notify("Configuración finalizada con advertencias.")
+        active_logger.warning("Direct configuration finished with warnings/errors", app=app_name)
+        _notify("Configuration finished with warnings.")
 
     return overall_success

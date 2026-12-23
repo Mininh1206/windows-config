@@ -2,6 +2,20 @@
 
 Write-Host "[POWERSHELL] Configurando entorno, modulos y terminal..." -ForegroundColor Cyan
 
+# 0. Despliegue dual del perfil en $HOME\Documents\PowerShell si Documents esta redirigido
+try {
+    $profileSrc = Join-Path (Join-Path (Get-Location).Path "files") "Microsoft.PowerShell_profile.ps1"
+    $localPsDir = Join-Path $env:USERPROFILE "Documents\PowerShell"
+    if (Test-Path $profileSrc) {
+        if (-not (Test-Path $localPsDir)) {
+            New-Item -ItemType Directory -Path $localPsDir -Force | Out-Null
+        }
+        Copy-Item -Path $profileSrc -Destination (Join-Path $localPsDir "Microsoft.PowerShell_profile.ps1") -Force
+    }
+} catch {
+    Write-Warning "Aviso: No se pudo espejar el perfil de PowerShell en USERPROFILE: $_"
+}
+
 # 1. Asegurar instalacion del modulo Terminal-Icons
 try {
     if (-not (Get-Module -ListAvailable -Name Terminal-Icons)) {
