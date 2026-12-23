@@ -1,0 +1,31 @@
+{
+  "id": "synthex_icons",
+  "name": "Synthex Minimal Explorer Icons & Overlays",
+  "category": "utilidades",
+  "priority": 3,
+  "parent_app": "windows_tweaks",
+  "depends_on": [],
+  "disabled": false,
+  "disabled_reason": null,
+  "install": {
+    "type": "none",
+    "package_id": null,
+    "check_paths": [
+      "$env:LOCALAPPDATA/SynthexIcons/folder-default.ico"
+    ],
+    "target_drive_supported": false,
+    "refresh_env_after": false
+  },
+  "requirements": {
+    "MinRAM_GB": 2.0,
+    "MinDisk_GB": 0.1,
+    "RequireAdmin": true
+  },
+  "config": {
+    "has_direct_config": true,
+    "restart_process": [],
+    "files": [],
+    "commands": [],
+    "environment_vars": {}
+  }
+}
