@@ -1,4 +1,4 @@
-﻿# Extra: Synthex Minimal Explorer Icons & Overlays (100% reversible, sin modificar DLLs del sistema)
+# Extra: Synthex Minimal Explorer Icons & Overlays (100% reversible, sin modificar DLLs del sistema)
 
 Write-Host "[SYNTHEX ICONS] Instalando pack de iconos minimalistas Synthex Dark Editorial..." -ForegroundColor Cyan
 

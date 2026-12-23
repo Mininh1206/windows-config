@@ -1,4 +1,4 @@
-﻿# Hook de post-instalación de Windhawk: Despliegue de Mods y tema Synthex para el Explorador de Windows 11
+# Hook de post-instalación de Windhawk: Despliegue de Mods y tema Synthex para el Explorador de Windows 11
 
 $modsSource = "$env:ProgramData\Windhawk\ModsSource"
 if (-not (Test-Path $modsSource)) {

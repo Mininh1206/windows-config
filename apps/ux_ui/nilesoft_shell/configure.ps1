@@ -1,4 +1,4 @@
-﻿# Hook post-instalación de Nilesoft Shell: Despliegue de scripts personalizados y registro del menú contextual
+# Hook post-instalación de Nilesoft Shell: Despliegue de scripts personalizados y registro del menú contextual
 
 $nilesoftDir = "$env:ProgramFiles\Nilesoft Shell"
 $scriptsSrc = Join-Path $PSScriptRoot "files\scripts"
