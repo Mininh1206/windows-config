@@ -1,104 +1,101 @@
-# ⚡ Windows 11 Configurator — Framework Modular Post-Formateo
+# Windows 11 Configurator
 
 [![Release Builder & Publisher](https://github.com/Mininh1206/windows-config/actions/workflows/release.yml/badge.svg)](https://github.com/Mininh1206/windows-config/actions/workflows/release.yml)
 [![Windows 11](https://img.shields.io/badge/Windows%2011-Ready-0078D4?logo=windows11&logoColor=white)](https://microsoft.com)
-[![Catalog](https://img.shields.io/badge/Cat%C3%A1logo-78%20Apps%20Validadas-success)](docs/aplicaciones.md)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Catalog](https://img.shields.io/badge/Cat%C3%A1logo-83%20M%C3%B3dulos%20Validados-E0F9B5?labelColor=141414)](docs/aplicaciones.md)
 
-Un sistema modular, híbrido (**PowerShell + Python**) y completamente desatendido diseñado para automatizar la preparación, instalación y personalización integral del entorno de trabajo tras una instalación limpia de **Windows 11**.
+Framework modular híbrido (**PowerShell + Python**) para automatizar de forma desatendida la instalación, configuración de dotfiles y personalización visual de un entorno de trabajo tras una instalación limpia de **Windows 11**.
 
----
+> [!NOTE]
+> El configurador incluye la estética unificada **Synthex Dark Editorial** (`#111111` / `#141414` / `#2A2A2A` + texto `#FFFFFF` + acento pistacho `#E0F9B5`) sincronizada entre el Explorador de Windows 11 (Windhawk), el menú contextual (Nilesoft Shell) y un pack reversible de 16 iconos minimalistas `.ico`.
 
-## 🌟 Características Principales
+## Características principales
 
-- **🚀 Auto-Bootstrap sin Dependencias:** Si se ejecuta en un Windows recién instalado sin Python, el wrapper de PowerShell descarga e instala silenciosamente Python 3.13 vía Winget y arranca el configurador al instante.
-- **💻 Comando de 1 Línea Web:** Ejecutable directamente en cualquier máquina limpia sin clonar repositorios manualmente.
-- **🖥️ Interfaz TUI Interactiva:** Navegación fluida por teclado (flechas `↑`/`↓` y selección por casillas con la barra **Espacio**).
-- **📦 Catálogo de 78 Aplicaciones:** 9 categorías completas (UX/UI, IDEs, Frameworks, Herramientas, Virtualización, Ágil, Navegadores, Utilidades y Juegos).
-- **⚙️ Configuración Directa y Dotfiles:** Inyección de temas de terminal (Oh My Posh `darkside`), 12 mods activos de Windhawk, perfiles de OpenRGB con cambio horario día/noche, accesos rápidos de AutoHotkey (`Win+1..9`), `.gitconfig`, `.wslconfig`, etc.
-- **⚡ Tweaks de Windows 11 Integrados:** Plan de energía *Ultimate Performance*, habilitación de *Modo Juego*, *HAGS* y redirección automática de carpetas de usuario (Documentos, Imágenes, Descargas, etc.) a `A:\Daniel\<Carpeta>`.
-- **🗄️ Soporte Multidisco:** Configuración de carpetas por defecto en `A:\Aplicaciones` para programas y `J:\` para bibliotecas de juegos.
-- **🔗 Resolución de Dependencias (DAG):** Ordenación topológica automática por prioridades para que los prerrequisitos (ej. Git, Node.js, Java) se instalen siempre antes de los IDEs o plugins.
+- **Auto-bootstrap sin dependencias:** si se ejecuta en un Windows recién instalado sin Python, el wrapper de PowerShell instala Python 3.13 vía Winget y arranca el configurador automáticamente.
+- **Interfaz TUI interactiva:** selección individual o por categoría con flechas (`↑`/`↓`), barra espaciadora y árbol jerárquico para submódulos `extras/`.
+- **Catálogo modular de 83 entradas (9 categorías + extras):** UX/UI, IDEs, Frameworks, Herramientas, Virtualización, Productividad, Navegadores, Utilidades y Juegos.
+- **Estética Synthex Dark Editorial integrada:**
+  - **Windhawk:** despliegue de 12 mods activos e inyección automática del tema Synthex en `Windows 11 File Explorer Styler` v1.7.2.
+  - **Nilesoft Shell:** menú contextual minimalista (`shell.nss`, `theme.nss`, `modify.nss`, `custom.nss`) con texto blanco, iconos en pistacho `#E0F9B5` y scripts de Desarrollo, Ciberseguridad, Acciones forzadas y Junctions.
+  - **Synthex Minimal Explorer Icons (`extras/synthex_icons`):** 16 iconos `.ico` multi-resolución instalados en `%LOCALAPPDATA%\SynthexIcons`, `Shell Icons`, `DriveIcons`, CLSIDs de usuario (incluyendo detección dinámica de OneDrive), `desktop.ini` y desactivación reversible de overlays de Google Drive.
+- **Resolución de dependencias (DAG) y soporte multidisco:** ordenación topológica en 4 fases (Fases 0–3), configuración diferida de aplicaciones padre con `extras/` y asignación declarativa de discos (`DRIVE_APPS`, `DRIVE_GAMES`, `DRIVE_DATA`).
+- **Tweaks de Windows 11:** redirección y localización de carpetas de usuario, plan de energía *Ultimate Performance*, *Game Mode*, *HAGS* y limpieza de telemetría de búsqueda.
 
----
+## Inicio rápido
 
-## 🚀 Métodos de Ejecución
+### Ejecución remota en 1 línea (PC limpio o VM)
 
-### 1. Ejecución Remota en 1 Línea (Recomendada en PC Limpio o VM)
 Abre PowerShell como **Administrador** y ejecuta:
+
 ```powershell
 irm https://raw.githubusercontent.com/Mininh1206/windows-config/main/bootstrap.ps1 | iex
 ```
 
-### 2. Ejecución Local desde el Repositorio
+### Ejecución local desde el repositorio
+
 ```powershell
 # Iniciar configurador interactivo (TUI)
 .\configurador.ps1
 
-# Modo simulación (Dry Run sin modificar nada)
+# Simulación segura sin modificar el sistema
 .\configurador.ps1 -DryRun
 
-# Modo prueba desatendido con todas las aplicaciones
-.\configurador.ps1 -TestMode -DryRun
-
-# Instalar o configurar una aplicación específica
-.\configurador.ps1 -App powertoys
+# Instalar o configurar una aplicación o extra concreto
+.\configurador.ps1 -App nilesoft_shell
+.\configurador.ps1 -App windhawk
+.\configurador.ps1 -App synthex_icons
 ```
 
-### 3. Asistente para Añadir Nuevas Apps (Builder TUI)
+### Asistente para registrar nuevas apps o extras
+
 ```powershell
 .\constructor.ps1
 ```
 
-### 4. Compilar Ejecutable Autónomo `.exe`
+### Compilar ejecutable autónomo
+
 ```powershell
 .\build.ps1
 # Genera dist/configurador.exe autocontenido con PyInstaller
 ```
 
----
+## Categorías del catálogo
 
-## 📂 Categorías de Software Incluidas (78 Apps)
-
-| Categoría | Aplicaciones Destacadas |
+| Categoría | Destacados |
 | :--- | :--- |
-| **UX/UI** | PowerShell 7, Oh My Posh (`darkside`), Windhawk (12 mods), OpenRGB (Día/Noche), AutoHotkey (Desktop Switcher), Rainmeter, Nilesoft Shell. |
-| **IDEs & Editores** | Visual Studio 2022 Community (.NET/Unity/Mobile), VS Code, Antigravity, Android Studio, Unity Hub, Arduino IDE 2, DBeaver, Eclipse, NetBeans, JetBrains Toolbox. |
-| **Frameworks** | Python 3.13, Node.js LTS, Java JDK 21, Flutter SDK, Go, Rustup/Cargo, PHP, Ruby DevKit, MinGW-w64 (GCC/Clang). |
-| **Herramientas** | Chocolatey, Scoop, Git, Docker Desktop, GitHub Desktop, Claude Code, OpenCode, Hermes Agent (Soul), Ollama, LM Studio, XAMPP, Postman. |
-| **Virtualización** | Windows Sandbox (Activador Home/Pro), VMware Workstation Pro, WSL2 (Ubuntu), Oracle VirtualBox. |
+| **UX/UI** | PowerShell 7, Oh My Posh (`darkside`), Windhawk (12 mods + Synthex Explorer), Nilesoft Shell (Synthex + scripts), OpenRGB (Día/Noche), AutoHotkey, Rainmeter. |
+| **IDEs & Editores** | Google Antigravity, VS Code, Visual Studio 2022 Community, Android Studio, Unity Hub, JetBrains Toolbox, DBeaver, Arduino IDE 2, Eclipse, NetBeans. |
+| **Frameworks** | Python 3.13, Node.js LTS, Java JDK 21, Flutter SDK, Go, Rustup/Cargo, PHP, Ruby DevKit, MinGW-w64. |
+| **Herramientas** | Git, Docker Desktop, GitHub Desktop, Claude Code, OpenCode, Hermes Agent, Ollama, LM Studio, Postman, XAMPP, Scoop, Chocolatey. |
+| **Virtualización** | WSL2 (Ubuntu), Windows Sandbox, VMware Workstation Pro, Oracle VirtualBox. |
 | **Productividad** | Obsidian, ClickUp. |
 | **Navegadores** | Brave Browser, Google Chrome. |
-| **Utilidades** | Windows 11 Tweaks & Redirección, PowerToys, Everything + Plugin, KeePass, 7-Zip, WinRAR, Discord, Blender, OrcaSlicer, Creality Print, Cura, Fusion 360, Logitech G HUB, NVIDIA App, Royal Kludge RK-S98, Quick Share, Thunderbird, Zoom, Teams, Adobe Reader. |
+| **Utilidades** | Windows 11 Tweaks (+ extra `synthex_icons`), PowerToys (+ extras `Everything` y `Process Killer`), Everything, KeePass, 7-Zip, WinRAR, OrcaSlicer, Creality Print, Cura, Blender, Fusion 360. |
 | **Juegos** | Steam, Epic Games, Playnite, EA App, Ubisoft Connect, Xbox App, GOG Galaxy, CurseForge, PPSSPP. |
 
-Consulta el inventario completo en [`docs/aplicaciones.md`](docs/aplicaciones.md).
+Consulta la matriz completa en [`docs/aplicaciones.md`](docs/aplicaciones.md).
 
----
+## Validación y pruebas (Sandbox)
 
-## 🧪 Pruebas y Validación Segura (Sandbox)
-
-El proyecto cuenta con una suite completa de pruebas unitarias que validan la integridad de los manifiestos, archivos estáticos y dependencias DAG sobre entornos simulados aislados sin alterar el sistema real:
+> [!TIP]
+> Todas las pruebas unitarias operan exclusivamente en directorios temporales y mocks; nunca modifican el sistema operativo real.
 
 ```powershell
-# 1. Validar el catálogo completo de aplicaciones:
+# Validar esquema, rutas y dependencias DAG del catálogo completo
 python src/core/catalog_validator.py
 
-# 2. Ejecutar la suite de tests unitarios:
+# Ejecutar la suite completa de pruebas unitarias
 python -m unittest discover -s tests
 
-# 3. Probar instantáneamente en Windows Sandbox:
-# Haz doble clic sobre windows_config.wsb
+# Probar el entorno aislado en Windows Sandbox
+# Doble clic sobre windows_config.wsb
 ```
 
----
+## Documentación
 
-## 📖 Documentación Adicional
-
-- [Guía de Publicación en GitHub y Winget](docs/GUIA_PUBLICACION_WINGET.md)
-- [Matriz y Checklist de Aplicaciones](docs/aplicaciones.md)
-- [Manual de Uso Extendido](docs/MANUAL.md)
+- [Matriz de Aplicaciones y Extras](docs/aplicaciones.md)
 - [Arquitectura y Esquema de Manifiestos](docs/arquitectura.md)
+- [Manual de Uso Extendido](docs/MANUAL.md)
 - [Requisitos del Sistema](docs/requisitos.md)
-- [Plan de Desarrollo](docs/PLAN_DESARROLLO.md)
-- [Reglas y Memoria del Agente (AGENTS.md)](AGENTS.md)
+- [Guía de Publicación en GitHub y Winget](docs/GUIA_PUBLICACION_WINGET.md)
+- [Reglas y Memoria del Repositorio (`AGENTS.md`)](AGENTS.md)

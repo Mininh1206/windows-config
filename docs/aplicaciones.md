@@ -32,11 +32,11 @@ Este documento sirve como inventario maestro y lista de control (checklist) de t
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
 | `[x]` | **PowerShell 7 & Terminal** | `Winget` | Sí | **Sí** | Archivos + Comandos + Modulos | Despliegue de Perfil (`Microsoft.PowerShell_profile.ps1`), Tema OMP `darkside.omp.json`, `powershell.config.json`, Módulo `Terminal-Icons` e integraciones (`Get-NativeDir`). |
 | `[x]` | **Oh My Posh** | `Winget` | No | **Sí** | Variables + Archivos | Registro de binario en PATH y vinculación con plantilla de tema personalizada. |
-| `[x]` | **Windhawk** | `Winget` | Sí | **Sí** | Archivos + Comandos | Despliegue automático de 12 mods activos `.wh.cpp` en `%ProgramData%\Windhawk\ModsSource`. |
+| `[x]` | **Windhawk** | `Winget` | Sí | **Sí** | Archivos + Comandos | Despliegue automático de 12 mods activos `.wh.cpp` (incl. `windows-11-file-explorer-styler` v1.7.2) e inyección del tema **Synthex Dark Editorial** (`synthex-file-explorer.json`) en `HKLM`. |
 | `[x]` | **OpenRGB** | `Winget` | Sí | **Sí** | Archivos + Comandos | Copia de perfiles `Azul.orp`, `Negro.orp` y tareas programadas de alternancia día (09:00 Azul) / noche (22:00 Negro). |
 | `[x]` | **AutoHotkey / Hotkeys** | `Winget` | Sí | **Sí** | Archivos + Comandos | Despliegue de `windows-desktop-switcher` (Win+1..9) con DLL y enlace en Startup. |
 | `[x]` | **Rainmeter** | `Winget` | Sí | No | N/A | Instalación de la plataforma de personalización de escritorio. |
-| `[x]` | **Nilesoft Shell** | `Winget` | Sí | **Sí** | Archivos + Comandos | Menú contextual optimizado `shell.nss` con acceso a herramientas y terminales. |
+| `[x]` | **Nilesoft Shell** | `Winget` | Sí | **Sí** | Archivos + Comandos | Menú contextual **Synthex Dark Editorial** (`shell.nss`, `imports/theme.nss`, `modify.nss`, `custom.nss`) con texto blanco, iconos pistacho `#E0F9B5` y suite `scripts/` (Desarrollo, Ciberseguridad, Acciones forzadas y Junction). |
 
 
 ---
@@ -133,6 +133,7 @@ Este documento sirve como inventario maestro y lista de control (checklist) de t
 | Estado | Aplicación | Tipo Empaquetado | Disco Alt. | Config. Directa | Modalidad Config. | Detalles de Configuración Directa |
 | :---: | :--- | :---: | :---: | :---: | :---: | :--- |
 | `[x]` | **Windows 11 Tweaks & Optimizaciones** | `Script` | Sí | **Sí** | Comandos | Redirección de carpetas a `A:\Daniel`, plan de energía Ultimate Performance, Game Mode/HAGS y privacidad. |
+| `[x]` | **└─ Synthex Minimal Explorer Icons & Overlays** | `None` | No | **Sí** | Archivos + Comandos | Extra modular: 16 iconos `.ico` minimalistas Synthex (`%LOCALAPPDATA%\SynthexIcons`), `Shell Icons`, `DriveIcons`, CLSIDs `HKCU` (incl. detección dinámica de OneDrive) y desactivación reversible de overlays de Google Drive. |
 | `[x]` | **PowerToys** | `Winget` | Sí | **Sí** | Archivos | Importación de FancyZones, Keyboard Manager y PowerToys Run. |
 | `[x]` | **└─ Everything Plugin (PowerToys Run)** | `Choco` | No | **Sí** | Comandos | Extra modular: Búsqueda ultra-rápida en PTR instalada vía Chocolatey (`everythingpowertoys`). |
 | `[x]` | **└─ Process Killer Plugin (PowerToys Run)** | `PTR` | No | **Sí** | Comandos | Extra modular: Matar procesos por nombre (`kl`) instalado vía `ptr add ProcessKiller`. |
