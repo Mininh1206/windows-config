@@ -1,42 +1,42 @@
-"""
-Pruebas unitarias para el sistema de submódulos extras de aplicaciones.
-Verifica descubrimiento, validación de esquemas, resolución DAG padre-extra,
-creación en el constructor y aislamiento de ejecución en sandbox.
-"""
+"""Unit tests for modular application extras (discovery, DAG, validation, scaffolding)."""
 
+import json
 import os
 import sys
-import json
 import tempfile
 import unittest
-from unittest.mock import patch, MagicMock
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from src.main import discover_applications, flatten_all_catalog_items
-from src.core.catalog_validator import validate_app_manifest, validate_catalog
-from src.core.dag import resolve_app_dependencies_and_order
 from src.core.app_builder import create_app_package
+from src.core.catalog_validator import validate_app_manifest
+from src.core.dag import resolve_app_dependencies_and_order
+from src.main import discover_applications, flatten_all_catalog_items
+
 
 class TestExtrasArchitecture(unittest.TestCase):
+    """Verify discovery, parent-before-extra ordering, nesting limits, and scaffolding."""
 
     def test_discover_applications_finds_extras(self):
-        """Verifica que discover_applications descubra apps y sus extras asociados."""
+        """discover_applications must attach extras under their parent application."""
         script_root = os.path.join(PROJECT_ROOT, "src")
         discovered = discover_applications(script_root)
 
-        powertoys_app = next((a for a in discovered if a["manifest"].get("id") == "powertoys"), None)
-        self.assertIsNotNone(powertoys_app, "PowerToys debe estar en el catálogo")
+        powertoys_app = next(
+            (app for app in discovered if app["manifest"].get("id") == "powertoys"),
+            None,
+        )
+        self.assertIsNotNone(powertoys_app, "PowerToys must exist in the catalog")
         self.assertIn("extras", powertoys_app)
-        
-        extra_ids = [e["manifest"]["id"] for e in powertoys_app["extras"]]
+
+        extra_ids = [extra["manifest"]["id"] for extra in powertoys_app["extras"]]
         self.assertIn("powertoys_everything", extra_ids)
         self.assertIn("powertoys_process_killer", extra_ids)
 
     def test_flatten_all_catalog_items(self):
-        """Verifica que el catálogo plano incluya tanto aplicaciones como extras."""
+        """Flattened catalog must include both parent applications and nested extras."""
         script_root = os.path.join(PROJECT_ROOT, "src")
         discovered = discover_applications(script_root)
         flat = flatten_all_catalog_items(discovered)
@@ -47,36 +47,30 @@ class TestExtrasArchitecture(unittest.TestCase):
         self.assertIn("powertoys_process_killer", flat_ids)
 
     def test_dag_resolves_parent_before_extra(self):
-        """Verifica que al seleccionar un extra, el DAG auto-incluya y ordene el padre antes del extra."""
+        """Selecting an extra must pull and order its parent app and dependencies first."""
         script_root = os.path.join(PROJECT_ROOT, "src")
         discovered = discover_applications(script_root)
         flat = flatten_all_catalog_items(discovered)
 
-        # Seleccionar únicamente el extra de Everything para PowerToys
-        extra_item = next(item for item in flat if item["manifest"]["id"] == "powertoys_everything")
-        selected = [extra_item]
-
-        ordered = resolve_app_dependencies_and_order(selected, flat)
+        extra_item = next(
+            item for item in flat if item["manifest"]["id"] == "powertoys_everything"
+        )
+        ordered = resolve_app_dependencies_and_order([extra_item], flat)
         ordered_ids = [item["manifest"]["id"] for item in ordered]
 
-        # Debe contener powertoys y everything (sus dependencias)
         self.assertIn("powertoys", ordered_ids)
         self.assertIn("everything", ordered_ids)
         self.assertIn("powertoys_everything", ordered_ids)
-
-        # Orden: powertoys y everything deben ir antes que powertoys_everything
-        pt_idx = ordered_ids.index("powertoys")
-        extra_idx = ordered_ids.index("powertoys_everything")
-        self.assertLess(pt_idx, extra_idx, "La app padre PowerToys debe ejecutarse antes que su extra")
+        self.assertLess(
+            ordered_ids.index("powertoys"),
+            ordered_ids.index("powertoys_everything"),
+        )
 
     def test_extra_cannot_contain_nested_extras(self):
-        """Verifica que el validador rechace extras que contengan una subcarpeta extras/."""
+        """Validator must reject any extra containing a nested extras/ directory."""
         with tempfile.TemporaryDirectory() as temp_dir:
-            # Crear estructura de app ficticia
-            app_folder = os.path.join(temp_dir, "testapp")
-            extra_folder = os.path.join(app_folder, "extras", "testextra")
-            nested_extra_folder = os.path.join(extra_folder, "extras", "subextra")
-            os.makedirs(nested_extra_folder, exist_ok=True)
+            extra_folder = os.path.join(temp_dir, "testapp", "extras", "testextra")
+            os.makedirs(os.path.join(extra_folder, "extras", "subextra"), exist_ok=True)
 
             manifest_content = {
                 "id": "testextra",
@@ -84,23 +78,25 @@ class TestExtrasArchitecture(unittest.TestCase):
                 "category": "utilidades",
                 "priority": 3,
                 "parent_app": "testapp",
-                "install": {"type": "script"}
+                "install": {"type": "script"},
             }
-            with open(os.path.join(extra_folder, "manifest.json"), "w", encoding="utf-8") as f:
-                json.dump(manifest_content, f)
+            with open(os.path.join(extra_folder, "manifest.json"), "w", encoding="utf-8") as handle:
+                json.dump(manifest_content, handle)
 
             res = validate_app_manifest(extra_folder, is_extra=True, parent_app_id="testapp")
             self.assertFalse(res["valid"])
-            self.assertTrue(any("anidada" in err.lower() for err in res["errors"]))
+            self.assertTrue(any("nested" in err.lower() for err in res["errors"]))
 
     def test_builder_creates_extra_package(self):
-        """Verifica que create_app_package cree la estructura correcta en extras/<extra_id>/."""
+        """create_app_package must scaffold extras under <parent>/extras/<extra_id>/."""
         with tempfile.TemporaryDirectory() as temp_dir:
-            # Crear app base
             parent_dir = os.path.join(temp_dir, "utilidades", "my_app")
             os.makedirs(parent_dir, exist_ok=True)
-            with open(os.path.join(parent_dir, "manifest.json"), "w", encoding="utf-8") as f:
-                json.dump({"id": "my_app", "name": "My App", "category": "utilidades", "priority": 3}, f)
+            with open(os.path.join(parent_dir, "manifest.json"), "w", encoding="utf-8") as handle:
+                json.dump(
+                    {"id": "my_app", "name": "My App", "category": "utilidades", "priority": 3},
+                    handle,
+                )
 
             extra_dir = create_app_package(
                 app_id="my_plugin",
@@ -110,17 +106,19 @@ class TestExtrasArchitecture(unittest.TestCase):
                 priority=3,
                 is_extra=True,
                 parent_app_id="my_app",
-                apps_base_dir=temp_dir
+                apps_base_dir=temp_dir,
             )
 
-            expected_extra_path = os.path.join(temp_dir, "utilidades", "my_app", "extras", "my_plugin")
+            expected_extra_path = os.path.join(
+                temp_dir, "utilidades", "my_app", "extras", "my_plugin"
+            )
             self.assertEqual(extra_dir, expected_extra_path)
             self.assertTrue(os.path.exists(os.path.join(expected_extra_path, "manifest.json")))
 
-            with open(os.path.join(expected_extra_path, "manifest.json"), "r", encoding="utf-8") as f:
-                m = json.load(f)
-            self.assertEqual(m["id"], "my_plugin")
-            self.assertEqual(m["parent_app"], "my_app")
+            with open(os.path.join(expected_extra_path, "manifest.json"), "r", encoding="utf-8") as handle:
+                manifest = json.load(handle)
+            self.assertEqual(manifest["id"], "my_plugin")
+            self.assertEqual(manifest["parent_app"], "my_app")
 
 
 if __name__ == "__main__":

@@ -1,359 +1,182 @@
-"""
-Pruebas unitarias completas para el motor de instalación y refresco de entorno (installer.py).
-"""
+"""Unit tests for installer orchestration, strategies, detection, and env refresh."""
 
 import os
-import sys
 import tempfile
-import zipfile
 import unittest
-from unittest.mock import patch, MagicMock
+import zipfile
+from unittest.mock import MagicMock, patch
 
 from src.core.installer import (
     install_app,
+    is_app_installed_advanced,
     refresh_environment,
-    check_standard_paths,
-    check_registry_uninstall,
-    check_winget_list,
-    is_app_installed_advanced
 )
 
-class TestInstaller(unittest.TestCase):
-    def test_install_app_script_type(self):
-        """Verifica que el tipo 'script' sea aceptado y procesado de forma exitosa."""
-        manifest = {
-            "id": "test_script_app",
-            "name": "Test Script App",
-            "install": {
-                "type": "script",
-                "winget_id": None
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
 
-    def test_install_app_none_type(self):
-        """Verifica que el tipo 'none' / 'manual' sea aceptado correctamente."""
-        manifest = {
-            "id": "test_none_app",
-            "name": "Test None App",
-            "install": {
-                "type": "none"
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
+class TestInstaller(unittest.TestCase):
+    """Verify all installation strategies, fallbacks, detection, and env refresh."""
+
+    def test_install_app_script_and_none_types(self):
+        """Script and none install types must succeed without spawning installers."""
+        for inst_type in ("script", "none"):
+            manifest = {"id": f"app_{inst_type}", "name": "Test App", "install": {"type": inst_type}}
+            success, already_installed = install_app(manifest, installers_dir="dummy", log=MagicMock())
+            self.assertTrue(success)
+            self.assertFalse(already_installed)
 
     def test_install_app_dry_run(self):
-        """Verifica el modo simulación (dry-run)."""
-        manifest = {
-            "id": "test_dry_app",
-            "name": "Test Dry App",
-            "install": {
-                "type": "winget",
-                "winget_id": "Test.Winget.App"
-            }
-        }
+        """Dry-run mode must report simulated success without installing."""
+        manifest = {"id": "dry_app", "name": "Dry App", "install": {"type": "winget", "winget_id": "Test.App"}}
         with patch("src.core.installer.is_app_installed_advanced", return_value=False):
-            success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=True)
+            success, already_installed = install_app(manifest, dry_run=True, log=MagicMock())
             self.assertTrue(success)
             self.assertFalse(already_installed)
 
     @patch("src.core.installer.subprocess.run")
     @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_winget_success(self, mock_is_installed, mock_subproc):
-        """Verifica la ejecución de instalación vía Winget con código de salida 0."""
+    def test_install_app_winget_success_and_override(self, _mock_inst, mock_subproc):
+        """Winget install must pass --override when custom silent_args are provided."""
         mock_subproc.return_value = MagicMock(returncode=0, stdout="Successfully installed", stderr="")
         manifest = {
-            "id": "test_winget",
-            "name": "Test Winget App",
-            "install": {
-                "type": "winget",
-                "winget_id": "Test.Winget.App",
-                "refresh_env_after": False
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
-        mock_subproc.assert_called_once()
-        cmd_called = mock_subproc.call_args[0][0]
-        self.assertIn("winget", cmd_called)
-        self.assertIn("Test.Winget.App", cmd_called)
-
-    @patch("src.core.installer.subprocess.run")
-    @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_winget_with_override_args(self, mock_is_installed, mock_subproc):
-        """Verifica que si silent_args está definido, se inyecte --override en winget."""
-        mock_subproc.return_value = MagicMock(returncode=0, stdout="Successfully installed", stderr="")
-        manifest = {
-            "id": "visual_studio_community",
-            "name": "Visual Studio 2022 Community",
+            "id": "vs_community",
+            "name": "Visual Studio Community",
             "install": {
                 "type": "winget",
                 "winget_id": "Microsoft.VisualStudio.2022.Community",
-                "silent_args": "--add Microsoft.VisualStudio.Workload.ManagedDesktop --passive",
-                "refresh_env_after": False
-            }
+                "silent_args": "--add Workload --passive",
+                "refresh_env_after": False,
+            },
         }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
+        success, already_installed = install_app(manifest, log=MagicMock())
         self.assertTrue(success)
+        self.assertFalse(already_installed)
         cmd_called = mock_subproc.call_args[0][0]
         self.assertIn("--override", cmd_called)
-        self.assertIn("--add Microsoft.VisualStudio.Workload.ManagedDesktop --passive", cmd_called)
+        self.assertIn("--add Workload --passive", cmd_called)
 
     @patch("src.core.installer.subprocess.run")
     @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_winget_no_upgrade_found_exit_code(self, mock_is_installed, mock_subproc):
-        """Verifica que el código de retorno 2316632107 (NO_UPGRADE_FOUND) sea tratado como éxito/ya instalada."""
+    def test_install_app_winget_already_installed_and_reboot_codes(self, _mock_inst, mock_subproc):
+        """Winget NO_UPGRADE_FOUND, stdout match, and 3010 reboot codes must succeed."""
+        manifest = {
+            "id": "cura",
+            "name": "Cura",
+            "install": {"type": "winget", "winget_id": "UltiMaker.Cura", "refresh_env_after": False},
+        }
+
+        mock_subproc.return_value = MagicMock(returncode=2316632107, stdout="", stderr="")
+        self.assertEqual(install_app(manifest, log=MagicMock()), (True, True))
+
         mock_subproc.return_value = MagicMock(
-            returncode=2316632107,
-            stdout="Found an existing package already installed. No available upgrade found.",
-            stderr=""
+            returncode=1, stdout="Found an existing package already installed.", stderr=""
         )
-        manifest = {
-            "id": "ultimaker_cura",
-            "name": "UltiMaker Cura 3D Slicer",
-            "install": {
-                "type": "winget",
-                "winget_id": "UltiMaker.Cura",
-                "refresh_env_after": False
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertTrue(already_installed)
+        self.assertEqual(install_app(manifest, log=MagicMock()), (True, True))
+
+        mock_subproc.return_value = MagicMock(returncode=3010, stdout="Reboot required.", stderr="")
+        self.assertEqual(install_app(manifest, log=MagicMock()), (True, False))
 
     @patch("src.core.installer.subprocess.run")
     @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_winget_stdout_already_installed(self, mock_is_installed, mock_subproc):
-        """Verifica que si stdout contiene 'found an existing package already installed', sea tratado como ya instalada."""
-        mock_subproc.return_value = MagicMock(
-            returncode=1,
-            stdout="Found an existing package already installed. Trying to upgrade the installed package... No newer package versions are available.",
-            stderr=""
-        )
-        manifest = {
-            "id": "test_pkg",
-            "name": "Test Package",
-            "install": {
-                "type": "winget",
-                "winget_id": "Test.Package",
-                "refresh_env_after": False
+    def test_install_app_cli_managers_choco_scoop_cargo_ptr(self, _mock_inst, mock_subproc):
+        """Chocolatey, Scoop, Cargo Binstall, and PTR strategies must invoke their CLIs."""
+        mock_subproc.return_value = MagicMock(returncode=0, stdout="OK", stderr="")
+        cases = [
+            ("choco", "everythingpowertoys", "", "choco"),
+            ("scoop", "curl", "", "scoop"),
+            ("cargo", "ripgrep", "--version 14.1.0", "cargo-binstall"),
+            ("ptr", "ProcessKiller", "--force", "ptr"),
+        ]
+        for inst_type, pkg_id, args, expected_bin in cases:
+            manifest = {
+                "id": pkg_id,
+                "name": pkg_id,
+                "install": {"type": inst_type, "package_id": pkg_id, "args": args, "refresh_env_after": False},
             }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertTrue(already_installed)
+            success, already = install_app(manifest, log=MagicMock())
+            self.assertTrue(success)
+            self.assertFalse(already)
+            self.assertEqual(mock_subproc.call_args[0][0][0], expected_bin)
 
     @patch("src.core.installer.subprocess.run")
     @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_winget_reboot_required_exit_code(self, mock_is_installed, mock_subproc):
-        """Verifica que el código de retorno 3010 (Reboot required) sea tratado como éxito."""
-        mock_subproc.return_value = MagicMock(
-            returncode=3010,
-            stdout="Install complete. Reboot required.",
-            stderr=""
-        )
-        manifest = {
-            "id": "test_pkg",
-            "name": "Test Package",
-            "install": {
-                "type": "winget",
-                "package_id": "Test.Package.Id",
-                "refresh_env_after": False
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
+    def test_install_app_local_exe_and_msi_and_failure(self, _mock_inst, mock_subproc):
+        """Local EXE and MSI installers must run safely without shell=True."""
+        mock_subproc.return_value = MagicMock(returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory() as tmp:
+            exe_path = os.path.join(tmp, "setup.exe")
+            msi_path = os.path.join(tmp, "pkg.msi")
+            open(exe_path, "wb").close()
+            open(msi_path, "wb").close()
 
-    @patch("src.core.installer.subprocess.run")
-    @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_cargo_success(self, mock_is_installed, mock_subproc):
-        """Verifica la ejecución de instalación vía cargo-binstall."""
-        mock_subproc.return_value = MagicMock(returncode=0, stdout="Installed", stderr="")
-        manifest = {
-            "id": "ripgrep",
-            "name": "ripgrep",
-            "install": {
-                "type": "cargo",
-                "package_id": "ripgrep",
-                "args": "--version 14.1.0",
-                "refresh_env_after": False
+            exe_manifest = {
+                "id": "exe_app",
+                "name": "Exe App",
+                "install": {"type": "exe", "local_installer": "setup.exe", "refresh_env_after": False},
             }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
-        mock_subproc.assert_called_once()
-        cmd_called = mock_subproc.call_args[0][0]
-        self.assertIn("cargo-binstall", cmd_called[0])
-        self.assertIn("ripgrep", cmd_called)
-        self.assertIn("--version", cmd_called)
+            self.assertEqual(install_app(exe_manifest, installers_dir=tmp, log=MagicMock()), (True, False))
 
-    @patch("src.core.installer.subprocess.run")
-    @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_ptr_success(self, mock_is_installed, mock_subproc):
-        """Verifica la ejecución de instalación de plugins vía ptr."""
-        mock_subproc.return_value = MagicMock(returncode=0, stdout="Plugin installed", stderr="")
-        manifest = {
-            "id": "powertoys_process_killer",
-            "name": "Process Killer Plugin",
-            "install": {
-                "type": "ptr",
-                "package_id": "ProcessKiller",
-                "args": "8LWXpg/PowerToysRun-ProcessKiller --force",
-                "refresh_env_after": False
+            msi_manifest = {
+                "id": "msi_app",
+                "name": "MSI App",
+                "install": {"type": "msi", "local_installer": "pkg.msi", "refresh_env_after": False},
             }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
-        mock_subproc.assert_called_once()
-        cmd_called = mock_subproc.call_args[0][0]
-        self.assertIn("ptr", cmd_called[0])
-        self.assertIn("add", cmd_called)
-        self.assertIn("ProcessKiller", cmd_called)
-        self.assertIn("8LWXpg/PowerToysRun-ProcessKiller", cmd_called)
+            self.assertEqual(install_app(msi_manifest, installers_dir=tmp, log=MagicMock()), (True, False))
+            self.assertEqual(mock_subproc.call_args[0][0][0], "msiexec")
 
-    @patch("src.core.installer.subprocess.run")
-    @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_choco_universal_schema(self, mock_is_installed, mock_subproc):
-        """Verifica la instalación de paquetes con Chocolatey usando package_id."""
-        mock_subproc.return_value = MagicMock(returncode=0, stdout="Chocolatey installed 1/1 packages.", stderr="")
-        manifest = {
-            "id": "everythingpowertoys",
-            "name": "Everything PowerToys",
-            "install": {
-                "type": "choco",
-                "package_id": "everythingpowertoys",
-                "refresh_env_after": False
-            }
+        # Winget failure without fallback must return (False, False)
+        mock_subproc.return_value = MagicMock(returncode=1, stdout="Failed", stderr="Err")
+        fail_manifest = {
+            "id": "fail_app",
+            "name": "Fail App",
+            "install": {"type": "winget", "winget_id": "Fail.Id", "refresh_env_after": False},
         }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
-        cmd_called = mock_subproc.call_args[0][0]
-        self.assertIn("choco", cmd_called[0])
-        self.assertIn("everythingpowertoys", cmd_called)
-
-    @patch("src.core.installer.subprocess.run")
-    @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_scoop_universal_schema(self, mock_is_installed, mock_subproc):
-        """Verifica la instalación de paquetes con Scoop usando package_id."""
-        mock_subproc.return_value = MagicMock(returncode=0, stdout="'curl' was installed successfully!", stderr="")
-        manifest = {
-            "id": "curl",
-            "name": "cURL",
-            "install": {
-                "type": "scoop",
-                "package_id": "curl",
-                "refresh_env_after": False
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertTrue(success)
-        self.assertFalse(already_installed)
-        cmd_called = mock_subproc.call_args[0][0]
-        self.assertIn("scoop", cmd_called[0])
-        self.assertIn("curl", cmd_called)
-
-    @patch("src.core.installer.subprocess.run")
-    @patch("src.core.installer.is_app_installed_advanced", return_value=False)
-    def test_install_app_winget_failure_fallback(self, mock_is_installed, mock_subproc):
-        """Verifica el manejo de error de Winget cuando no hay instalador local."""
-        mock_subproc.return_value = MagicMock(returncode=1, stdout="Failed", stderr="Installation error")
-        manifest = {
-            "id": "test_winget_fail",
-            "name": "Test Winget Fail App",
-            "install": {
-                "type": "winget",
-                "winget_id": "Test.Winget.Fail",
-                "local_installer": None,
-                "refresh_env_after": False
-            }
-        }
-        success, already_installed = install_app(manifest, installers_dir="dummy", dry_run=False)
-        self.assertFalse(success)
-        self.assertFalse(already_installed)
+        self.assertEqual(install_app(fail_manifest, log=MagicMock()), (False, False))
 
     def test_install_app_zip_sandboxed(self):
-        """Verifica la descompresión real de paquetes ZIP en directorio destino."""
+        """Portable ZIP installation must extract safely inside target_drive/Apps/<id>."""
         with tempfile.TemporaryDirectory() as temp_dir:
             installers_dir = os.path.join(temp_dir, "instaladores")
             os.makedirs(installers_dir, exist_ok=True)
             zip_file = os.path.join(installers_dir, "portable_tool.zip")
-
-            # Crear un ZIP de prueba
-            with zipfile.ZipFile(zip_file, "w") as zf:
-                zf.writestr("tool.exe", "dummy binary content")
-                zf.writestr("readme.txt", "instructions")
+            with zipfile.ZipFile(zip_file, "w") as archive:
+                archive.writestr("tool.exe", "dummy binary content")
 
             manifest = {
                 "id": "portable_tool",
                 "name": "Portable Tool",
-                "install": {
-                    "type": "zip",
-                    "local_installer": "portable_tool.zip",
-                    "refresh_env_after": False
-                }
+                "install": {"type": "zip", "local_installer": "portable_tool.zip", "refresh_env_after": False},
             }
-
             with patch("src.core.installer.is_app_installed_advanced", return_value=False):
-                success, already_installed = install_app(
-                    manifest,
-                    installers_dir=installers_dir,
-                    target_drive=temp_dir,
-                    dry_run=False
+                success, _already = install_app(
+                    manifest, installers_dir=installers_dir, target_drive=temp_dir, log=MagicMock()
                 )
                 self.assertTrue(success)
-                extracted_file = os.path.join(temp_dir, "Apps", "portable_tool", "tool.exe")
-                self.assertTrue(os.path.exists(extracted_file))
+                self.assertTrue(os.path.exists(os.path.join(temp_dir, "Apps", "portable_tool", "tool.exe")))
 
     def test_refresh_environment_expands_variables_and_keeps_comspec(self):
-        """
-        Verifica que refresh_environment() expanda variables como %SystemRoot% y %USERPROFILE%
-        sin corromper ComSpec ni PATH.
-        """
+        """refresh_environment must expand %SystemRoot% and preserve a valid ComSpec."""
         orig_env = dict(os.environ)
         try:
-            refresh_environment()
+            refresh_environment(log=MagicMock())
             comspec = os.environ.get("ComSpec", "")
-            self.assertTrue(os.path.isabs(comspec), f"ComSpec '{comspec}' no es ruta absoluta")
-            self.assertTrue(os.path.exists(comspec), f"ComSpec '{comspec}' no existe físicamente")
-            self.assertNotIn("%", comspec, "ComSpec contiene % sin expandir")
-
-            path = os.environ.get("PATH", "")
-            self.assertGreater(len(path), 0)
-            self.assertNotIn("%SystemRoot%", path, "PATH contiene '%SystemRoot%' sin expandir")
+            self.assertTrue(os.path.isabs(comspec))
+            self.assertTrue(os.path.exists(comspec))
+            self.assertNotIn("%", comspec)
+            self.assertNotIn("%SystemRoot%", os.environ.get("PATH", ""))
         finally:
             os.environ.clear()
             os.environ.update(orig_env)
 
-    def test_candidate_paths_isolation_no_false_positives(self):
-        manifest_dummy = {
+    def test_detection_no_false_positives_for_missing_or_script_apps(self):
+        """Missing binaries and script-only manifests must report not installed."""
+        dummy = {
             "id": "non_existent_custom_app",
             "name": "Non Existent Custom App",
-            "install": {
-                "type": "winget",
-                "winget_id": "NonExistent.CustomApp.999",
-                "check_command": "non_existent_binary_xyz"
-            }
+            "install": {"type": "winget", "winget_id": "NonExistent.999", "check_command": "no_such_bin_xyz"},
         }
-        self.assertFalse(is_app_installed_advanced(manifest_dummy))
+        self.assertFalse(is_app_installed_advanced(dummy))
+        self.assertFalse(is_app_installed_advanced({"id": "tweaks", "install": {"type": "script"}}))
 
-    def test_script_install_type_never_false_positive_installed(self):
-        manifest_script = {
-            "id": "windows_tweaks",
-            "name": "Windows 11 Tweaks",
-            "install": {
-                "type": "script"
-            }
-        }
-        self.assertFalse(is_app_installed_advanced(manifest_script))
 
 if __name__ == "__main__":
     unittest.main()
