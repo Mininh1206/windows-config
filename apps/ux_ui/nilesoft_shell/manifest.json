@@ -1,6 +1,6 @@
 {
   "id": "nilesoft_shell",
-  "name": "Nilesoft Shell Context Menu",
+  "name": "Nilesoft Shell Context Menu (Synthex)",
   "category": "ux_ui",
   "priority": 2,
   "depends_on": [],
@@ -23,6 +23,21 @@
       {
         "source": "shell.nss",
         "destination": "$env:ProgramFiles/Nilesoft Shell/shell.nss",
+        "create_backup": true
+      },
+      {
+        "source": "imports/theme.nss",
+        "destination": "$env:ProgramFiles/Nilesoft Shell/imports/theme.nss",
+        "create_backup": true
+      },
+      {
+        "source": "imports/modify.nss",
+        "destination": "$env:ProgramFiles/Nilesoft Shell/imports/modify.nss",
+        "create_backup": true
+      },
+      {
+        "source": "imports/custom.nss",
+        "destination": "$env:ProgramFiles/Nilesoft Shell/imports/custom.nss",
         "create_backup": true
       }
     ],
